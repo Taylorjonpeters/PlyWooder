@@ -556,6 +556,8 @@ export class CamWorkspace {
         <h2>Cutting</h2>
         <div class="pair">${numIn('throughExtra', 'Extra depth (mm)', 0, 'any', 'Through cuts go this far below the stock so parts come free.', 'depth')}${numIn('safeZ', 'Safe height (mm)', 0.5)}</div>
         <label>Pocket stepover (% of bit)<input type="number" data-k="stepover" data-scale="100" value="${Math.round(c.stepover * 100)}" min="10" max="90" step="5"/></label>
+        ${check('clearOffcuts', 'Clear small offcuts', "Small pieces that would come loose and fly around are milled away instead: through holes and slots, and scrap trapped between parts. Turn off to cut holes around their edge and leave scrap as it falls.")}
+        ${c.clearOffcuts ? numIn('clearOffcutsUpTo', 'Up to (mm, longest side)', 1) : ''}
         ${check('ramp', 'Ramp into each pass', "Eases the bit in along the path instead of plunging. GORDIX Studio's editor can't adjust the depth of ramped files.", 'ramp')}
         ${c.ramp ? numIn('rampAngle', 'Ramp angle (°)', 1) : ''}
       </section>

@@ -121,6 +121,85 @@ test('tabs on holes can be turned off', () => {
   expect(!moves.some((m) => m.tab && m.op === 'hole'), 'hole has tabs');
 });
 
+/** Distance from p to the nearest cutting move of `op` at full depth, along the path between moves. */
+const pathDist = (moves: Move[], p: Pt, op: Move['op'], z: number) => {
+  let best = Infinity;
+  moves.forEach((m, i) => {
+    const a = moves[i - 1];
+    if (!a || m.rapid || m.op !== op || m.z > z + 1e-6 || a.z > z + 1e-6) return;
+    const dx = m.x - a.x, dy = m.y - a.y, L2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2));
+    best = Math.min(best, Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y));
+  });
+  return best;
+};
+
+test('a small hole is milled out completely, leaving no loose offcut, with no tabs', () => {
+  const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ clearOffcutsUpTo: 100 })).files);
+  const z = -18.5;
+  // Every point of the 18 x 60 slot, kept a bit radius in from its walls, is under the bit at full depth.
+  for (let x = 143.2; x <= 154.8; x += 1.45) for (let y = 133.2; y <= 186.8; y += 2) {
+    const d = pathDist(moves, { x, y }, 'hole', z);
+    expect(d <= 3.175 + 0.01, `uncut at ${x.toFixed(1)},${y.toFixed(1)}: nearest bit centre ${d.toFixed(2)} mm away`);
+  }
+  expect(!moves.some((m) => m.tab && m.op === 'hole'), 'a cleared hole has tabs');
+});
+
+test('the last ring of a cleared hole is its wall', () => {
+  // The edge-only cut is the wall; clearing ends on the same path.
+  const holeXs = (c: number) => allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ clearOffcuts: c >= 0, clearOffcutsUpTo: Math.max(c, 0) })).files).filter((m) => m.op === 'hole' && !m.rapid).map((m) => m.x);
+  const wall = new Set(holeXs(-1).map((x) => x.toFixed(2)));
+  const last = holeXs(100).slice(-6);
+  expect(last.every((x) => wall.has(x.toFixed(2))), `last moves at X ${last.map((x) => x.toFixed(2)).join(', ')}, wall at ${[...wall].join(', ')}`);
+});
+
+test('with offcut clearing off, a small hole is cut around its edge only', () => {
+  const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ clearOffcuts: false })).files);
+  expect(pathDist(moves, { x: 149, y: 160 }, 'hole', -18.5) > 5, "the slot's middle is cut");
+});
+
+test('a hole bigger than the clearing size is cut around its edge only', () => {
+  const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ clearOffcutsUpTo: 59 })).files);
+  const d = pathDist(moves, { x: 149, y: 160 }, 'hole', -18.5);
+  expect(d > 5, `the slot's middle is cut (${d.toFixed(2)} mm from a hole move)`);
+});
+
+/** A U-shaped part with a bar across its open end: the outline cuts trap a ~50 x 60 mm scrap piece. */
+const trapped = (): PlacedShape[] => [
+  { ...slotPanel, key: 'u#0', pockets: [], regions: [{ outer: [{ x: 100, y: 100 }, { x: 200, y: 100 }, { x: 200, y: 200 }, { x: 180, y: 200 }, { x: 180, y: 130 }, { x: 120, y: 130 }, { x: 120, y: 200 }, { x: 100, y: 200 }], holes: [] }] },
+  { ...slotPanel, key: 'bar#0', pockets: [], regions: [{ outer: rect(100, 206.35, 100, 30), holes: [] }] },
+];
+
+test('scrap trapped between parts is milled away before it can come loose', () => {
+  const moves = allMoves(planSheet(sheetOf(trapped()), cfgWith({ clearOffcutsUpTo: 100 })).files);
+  for (let x = 128; x <= 172; x += 4) for (let y = 138; y <= 198; y += 4) {
+    const d = pathDist(moves, { x, y }, 'outline', -18.5);
+    expect(d <= 3.175 + 0.01, `scrap left at ${x},${y}: nearest bit centre ${d.toFixed(2)} mm away`);
+  }
+  // The clearing comes before the outline cuts that would free it.
+  const ops = moves.filter((m) => !m.rapid && m.z < -18).map((m) => Math.hypot(m.x - 150, m.y - 165) < 10);
+  expect(ops.indexOf(true) < ops.length / 2, 'the scrap is cleared late');
+});
+
+test('scrap clearing never cuts into a part', () => {
+  const moves = allMoves(planSheet(sheetOf(trapped()), cfgWith({ clearOffcutsUpTo: 100 })).files).filter((m) => !m.rapid && m.op === 'outline');
+  const r = DEFAULT_TOOLS.find((t) => t.id === CAM_DEFAULTS.outlineTool)!.diameter / 2;
+  const polys = trapped().map((sh) => sh.regions[0].outer);
+  const inPoly = (p: Pt, q: Poly) => q.reduce((c, a, i) => { const b = q[(i + 1) % q.length]; return (a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x ? !c : c; }, false);
+  const edgeDist = (p: Pt, q: Poly) => Math.min(...q.map((a, i) => {
+    const b = q[(i + 1) % q.length], dx = b.x - a.x, dy = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y);
+  }));
+  const bad = moves.filter((m) => polys.some((q) => inPoly(m, q) || edgeDist(m, q) < r - 0.05));
+  expect(!bad.length, `${bad.length} moves cut into a part, e.g. ${bad[0]?.x.toFixed(2)},${bad[0]?.y.toFixed(2)}`);
+});
+
+test('with offcut clearing off, trapped scrap is left to the outline cuts', () => {
+  const moves = allMoves(planSheet(sheetOf(trapped()), cfgWith({ clearOffcuts: false })).files);
+  expect(pathDist(moves, { x: 150, y: 165 }, 'outline', -18.5) > 10, 'the scrap is cleared');
+});
+
 // --- fit -------------------------------------------------------------------------
 console.log('fit');
 const slotCorners = [{ x: 140, y: 130 }, { x: 158, y: 130 }, { x: 158, y: 190 }, { x: 140, y: 190 }];
