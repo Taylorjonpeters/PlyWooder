@@ -254,6 +254,13 @@
           </div>
           <div class="stockNeed" id="stockNeed" hidden></div>
           <div class="notice info" id="skippedNote" hidden></div>
+          <!-- Sheet zoom: fit each sheet to the visible pane, or fill the pane's width (fitSheets). -->
+          <div class="sheetsBar" id="sheetsBar" hidden>
+            <div class="seg" id="sheetZoom" role="group" aria-label="Sheet zoom">
+              <button data-v="fit" type="button">Fit to view</button>
+              <button data-v="width" type="button">Full width</button>
+            </div>
+          </div>
           <div id="sheets"></div>
         </div>
         <div class="pane" id="viewPane">

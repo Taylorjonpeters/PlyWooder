@@ -272,6 +272,8 @@ details.collapse > .parts { margin-top: var(--sp-2); }
 .sheetHead .meta { color: var(--muted); font-size: var(--fs-sm); }
 .sheetHead .actions { margin-left: auto; display: flex; gap: var(--sp-2); }
 .sheetCard svg { width: 100%; height: auto; display: block; }
+.sheetsBar { display: flex; justify-content: flex-end; margin: 0 0 var(--sp-2); }
+.sheetsBar .seg { width: 220px; }
 /* GORDIX top view beside a sheet, in its own column so it never covers parts (src/gordixBadge.ts). */
 .sheetFig { display: flex; align-items: flex-start; gap: var(--sp-2); }
 .sheetFig > svg { flex: 1 1 auto; min-width: 0; }
