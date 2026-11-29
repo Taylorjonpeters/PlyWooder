@@ -1,4 +1,4 @@
-import { type Pt, type Poly, type Region, area, bbox, offsetRegions, subtract } from './geom';
+import { type Pt, type Poly, type Region, area, bbox, offsetRegions, regionArea, subtract, sweepPaths } from './geom';
 import { cutNetwork } from './cutpaths';
 import type { PlacedShape } from './layout';
 import { strokeText, textWidth } from './font';
@@ -10,7 +10,8 @@ import { strokeText, textWidth } from './font';
  * A sheet is cut as a sequence of operations:
  *   labels   part names marked with the laser, while the sheet is whole
  *   pockets  partial-depth clearing, while the parts are still held by the sheet
- *   holes    through holes and slots, one closed loop each, before the part around them is freed
+ *   holes    through holes and slots, before the part around them is freed: a closed loop each,
+ *            or cleared out completely when small (clearOffcutsUpTo), so no loose offcut is left
  *   outlines the merged outline network (shared edges cut once), last
  * Consecutive operations on the same bit share a file; a bit change starts a new file, since the
  * GORDIX has no tool changer and Z has to be re-zeroed after a swap.
@@ -86,6 +87,13 @@ export type CamSettings = {
   rampAngle: number;
   tabs: boolean;
   tabsOnHoles: boolean;
+  /**
+   * Mill small offcuts away instead of cutting them loose, so no small piece is left to fly
+   * around: through holes, and scrap the outline cuts would trap between parts.
+   */
+  clearOffcuts: boolean;
+  /** The largest offcut clearOffcuts mills away, by its longest side, mm. */
+  clearOffcutsUpTo: number;
   tabHeight: number;
   tabWidth: number;
   /** Target distance between tabs along a pass, mm. */
@@ -141,6 +149,7 @@ export const CAM_DEFAULTS: CamSettings = {
   tools: DEFAULT_TOOLS, library: DEFAULT_LIBRARY(), pocketTool: 'sed0602-60l', holeTool: 'sed0602-60l', outlineTool: 'sed0602-60l',
   stockActual: {}, fitAllowance: 0, dogbones: false,
   throughExtra: 0.5, safeZ: 2, stepover: 0.4, ramp: false, rampAngle: 10,
+  clearOffcuts: true, clearOffcutsUpTo: 100,
   tabs: true, tabsOnHoles: true, tabHeight: 3, tabWidth: 5, tabSpacing: 400,
   labels: false, labelHeight: 12, laserFeed: 1000, laserPower: 60, airCut: 0, airLift: 25, penDepth: 1,
 };
@@ -520,6 +529,8 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings): CamJob {
   const useTabs = cfg.tabs && cfg.tabHeight > 0 && cfg.tabWidth > 0;
   if (useTabs && cfg.tabHeight >= stock) warnings.push('Tabs are as tall as the stock. Lower the tab height.');
 
+  // The largest offcut to mill away, mm; 0 when clearing is off.
+  const clearUpTo = cfg.clearOffcuts ? Math.max(0, cfg.clearOffcutsUpTo) : 0;
   const tOut = toolById(cfg, cfg.outlineTool), tHole = toolById(cfg, cfg.holeTool), tPocket = toolById(cfg, cfg.pocketTool);
   if (tOut.diameter > sheet.kerf + 0.01) {
     warnings.push(`Outline bit (${tOut.diameter} mm) is wider than the layout's gap (${sheet.kerf} mm) and would cut into parts. Re-pack.`);
@@ -582,26 +593,93 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings): CamJob {
     });
   }
 
-  // Holes: each through hole as its own closed loop, shrunk by the bit radius.
+  // Holes: each through hole as its own closed loop, shrunk by the bit radius. A small hole is
+  // cleared instead, in rings from the middle out like a pocket, so its offcut is milled away
+  // rather than cut loose. Cleared holes need no tabs: nothing is left to hold.
   let smallHoles = 0;
-  const holeLoops: Poly[] = [];
+  const holeJobs: { rings: Poly[]; clear: boolean }[] = [];
+  const holeStep = Math.max(0.05, tHole.diameter * Math.min(0.9, Math.max(0.1, cfg.stepover)));
   for (const regions of parts) for (const r of regions) for (const hole of r.holes) {
-    const loops = offsetRegions([{ outer: ccw(hole), holes: [] }], -tHole.diameter / 2).filter((p) => p.length >= 3 && area(p) > 0);
-    if (!loops.length) smallHoles++;
-    holeLoops.push(...loops);
+    const ring = (k: number) => offsetRegions([{ outer: ccw(hole), holes: [] }], -(tHole.diameter / 2 + k * holeStep)).filter((p) => p.length >= 3 && area(p) > 0);
+    const loops = ring(0);
+    if (!loops.length) { smallHoles++; continue; }
+    const bb = bbox(hole);
+    if (Math.max(bb.maxX - bb.minX, bb.maxY - bb.minY) > clearUpTo + 1e-6) {
+      for (const l of loops) holeJobs.push({ rings: [l], clear: false });
+      continue;
+    }
+    const rings: Poly[] = [];
+    for (let k = 0, polys = loops; polys.length && k < 10000; polys = ring(++k)) rings.unshift(...polys);
+    holeJobs.push({ rings, clear: true });
   }
   if (smallHoles) warnings.push(`${smallHoles} hole${smallHoles > 1 ? 's' : ''} narrower than the ${tHole.name}, left out.`);
-  if (holeLoops.length) {
+  if (holeJobs.length) {
     ops.push({
       kind: 'hole', tool: tHole, run: (w) => {
-        const start = Number.isFinite(w.pos.x) ? w.pos : { x: 0, y: 0 };
-        for (const loop of orderLoops(holeLoops, start)) w.cutPath(loop, true, cutDepth, 'hole', tabTop, useTabs && cfg.tabsOnHoles);
+        let at = Number.isFinite(w.pos.x) ? w.pos : { x: 0, y: 0 };
+        const todo = [...holeJobs];
+        while (todo.length) {
+          // Nearest hole next, by where its first ring starts.
+          const dist = (j: (typeof todo)[number]) => Math.min(...j.rings[0].map((q) => (q.x - at.x) ** 2 + (q.y - at.y) ** 2));
+          const job = todo.splice(todo.reduce((b, j, i) => (dist(j) < dist(todo[b]) ? i : b), 0), 1)[0];
+          // Rings in order, middle out; each starts at its point nearest the bit.
+          for (const ring of job.rings) {
+            w.cutPath(orderLoops([ring], at)[0], true, cutDepth, 'hole', tabTop, !job.clear && useTabs && cfg.tabsOnHoles);
+            at = w.pos;
+          }
+        }
       },
     });
   }
 
   // Outlines: the merged network (shared edges once), in the planner's order.
   const net = cutNetwork(parts.map((rs) => rs.map((r) => ({ outer: r.outer, holes: [] }))), tOut.diameter, sheet.w, sheet.h, sheet.edgeMargin);
+
+  // Scrap: what is left of the sheet once the parts and the outline bit's paths are taken away
+  // falls apart into pieces. A small piece would come loose on the last pass, so it is milled away
+  // first, in rings from the middle out, while the sheet still holds everything. Its outer ring
+  // runs on the piece's edge, so the bit stays on the outline paths' side of every part.
+  if (clearUpTo > 0 && net.strokes.length) {
+    const sheetRect = [{ x: 0, y: 0 }, { x: sheet.w, y: 0 }, { x: sheet.w, y: sheet.h }, { x: 0, y: sheet.h }];
+    const partOuters = parts.flatMap((rs) => rs.map((r) => ccw(r.outer)));
+    const solid = [...partOuters, ...sweepPaths(net.strokes.map((k) => (k.closed ? [...k.pts, k.pts[0]] : k.pts)), tOut.diameter / 2)];
+    const outStep = Math.max(0.05, tOut.diameter * Math.min(0.9, Math.max(0.1, cfg.stepover)));
+    const scrap: Poly[][] = [];
+    for (const piece of subtract([sheetRect], solid)) {
+      if (piece.holes.length) continue; // it surrounds parts: the sheet's own offcut
+      const bb = bbox(piece.outer);
+      if (Math.max(bb.maxX - bb.minX, bb.maxY - bb.minY) > clearUpTo + 1e-6) continue;
+      if (!offsetRegions([piece], -0.1).length) continue; // a sliver of rounding, not a piece
+      // Loose scrap is bounded by cuts alone. A piece that touches a part is the corner a round
+      // bit leaves inside the part's own corner: it stays on the part.
+      const grown = offsetRegions([piece], 0.1);
+      const free = subtract(grown, partOuters).reduce((a, r) => a + regionArea(r), 0);
+      if (free < grown.reduce((a, q) => a + Math.abs(area(q)), 0) - 0.01) continue;
+      const rings: Poly[] = [];
+      for (let k = 0; k < 10000; k++) {
+        const polys = offsetRegions([{ outer: ccw(piece.outer), holes: [] }], -k * outStep).filter((p) => p.length >= 3 && area(p) > 0);
+        if (!polys.length) break;
+        rings.unshift(...polys);
+      }
+      if (rings.length) scrap.push(rings);
+    }
+    if (scrap.length) {
+      ops.push({
+        kind: 'outline', tool: tOut, run: (w) => {
+          let at = Number.isFinite(w.pos.x) ? w.pos : { x: 0, y: 0 };
+          const todo = [...scrap];
+          while (todo.length) {
+            const dist = (rs: Poly[]) => Math.min(...rs[0].map((q) => (q.x - at.x) ** 2 + (q.y - at.y) ** 2));
+            const rings = todo.splice(todo.reduce((b, rs, i) => (dist(rs) < dist(todo[b]) ? i : b), 0), 1)[0];
+            for (const ring of rings) {
+              w.cutPath(orderLoops([ring], at)[0], true, cutDepth, 'outline', tabTop, false);
+              at = w.pos;
+            }
+          }
+        },
+      });
+    }
+  }
   if (net.strokes.length) {
     ops.push({
       kind: 'outline', tool: tOut, run: (w) => {
@@ -618,7 +696,7 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings): CamJob {
     const tool = ops[i].tool!;
     const w = routerWriter(tool, cfg);
     const kinds: OpKind[] = [];
-    while (i < ops.length && ops[i].tool!.id === tool.id) { ops[i].run(w); kinds.push(ops[i].kind); i++; }
+    while (i < ops.length && ops[i].tool!.id === tool.id) { ops[i].run(w); if (!kinds.includes(ops[i].kind)) kinds.push(ops[i].kind); i++; }
     files.push({ kind: 'router', tool, ops: kinds, moves: w.finish() });
   }
 

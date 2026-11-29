@@ -74,6 +74,15 @@ export function offsetRegions(rs: Region[], delta: number): Poly[] {
   return sol.map(fromPath);
 }
 
+/** The area a round bit of radius `r` sweeps along open paths, as oriented polygons. */
+export function sweepPaths(paths: Pt[][], r: number): Poly[] {
+  const co = new ClipperLib.ClipperOffset(2, 0.05 * SCALE);
+  co.AddPaths(paths.filter((p) => p.length >= 2).map(toPath), ClipperLib.JoinType.jtRound, ClipperLib.EndType.etOpenRound);
+  const sol: ClipperLib.Paths = [];
+  co.Execute(sol, r * SCALE);
+  return sol.map(fromPath);
+}
+
 /** Remove points that lie on a straight line between their neighbours (tessellation noise). */
 function dropCollinear(p: Poly, tol = 0.01): Poly {
   if (p.length < 4) return p;
