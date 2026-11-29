@@ -12,6 +12,12 @@ const BUILD = __APP_BUILD__;
 /** Newest first. Keep each line short: what changed, in the words the app uses. */
 const CHANGELOG: { version: string; items: [string, string][] }[] = [
   {
+    version: '0.3.1',
+    items: [
+      ['Fit to view.', 'Layout sheets size to the window, so a whole sheet shows without scrolling. Full width fills the pane instead.'],
+    ],
+  },
+  {
     version: '0.3.0',
     items: [
       ['Clear small offcuts.', 'Small holes and scrap trapped between parts are milled away instead of flying loose. On by default, up to 100 mm.'],

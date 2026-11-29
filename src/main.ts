@@ -31,6 +31,8 @@ type Settings = NestSettings & {
   /** DXF units follow the display units until the user picks them. */
   dxfUnitsExplicit: boolean;
   preset: string; showCuts: boolean; showThrough: boolean;
+  /** Layout sheets: 'fit' sizes each drawing to the visible pane, 'width' fills the pane's width. */
+  sheetZoom: 'fit' | 'width';
   /** DXF import: drawings are flat, so the stock thickness comes from here. */
   importThickness: number; importUnits: DxfUnits;
   /** How the sheets will be cut; null until chosen, which shows the chooser (Saw applies until then). */
@@ -55,7 +57,7 @@ const DEFAULTS: Settings = {
   sheetW: 2438.4, sheetH: 1219.2, preset: '2438.4x1219.2',
   edgeMargin: 12.7, kerf: 6.35, errorGap: 3.2, shareCuts: true, centerLayout: false,
   mode: 'easy', shape: 'true', rotation: 'free90', effort: 'normal',
-  units: 'mm', dxfUnits: 'mm', dxfUnitsExplicit: false, showCuts: false, showThrough: true, importThickness: 18, importUnits: 'auto',
+  units: 'mm', dxfUnits: 'mm', dxfUnitsExplicit: false, showCuts: false, showThrough: true, sheetZoom: 'fit', importThickness: 18, importUnits: 'auto',
   workflow: null,
   cnc: { sheet: 'table', sheetW: 2438.4, sheetH: 1219.2, stock: '2438.4x1219.2' }, // 'table': filled from the work area on load
   cam: CAM_DEFAULTS,
@@ -480,7 +482,7 @@ function syncControls() {
   $<HTMLSelectElement>('rotation').value = s.rotation;
   $<HTMLSelectElement>('importUnits').value = s.importUnits;
   $<HTMLSelectElement>('effort').value = s.effort;
-  for (const seg of ['workflow', 'shape', 'units', 'dxfUnits'] as const) {
+  for (const seg of ['workflow', 'shape', 'units', 'dxfUnits', 'sheetZoom'] as const) {
     for (const b of $(seg).querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === (seg === 'workflow' ? s.workflow ?? 'saw' : s[seg]));
   }
   for (const b of $('chooserUnits').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === s.units);
@@ -520,7 +522,7 @@ function bindControls() {
   $<HTMLSelectElement>('importUnits').addEventListener('change', (e) => { s.importUnits = (e.target as HTMLSelectElement).value as DxfUnits; reloadDxf(); });
   $<HTMLSelectElement>('rotation').addEventListener('change', (e) => { s.rotation = (e.target as HTMLSelectElement).value as Settings['rotation']; settingsChanged(); });
   $<HTMLSelectElement>('effort').addEventListener('change', (e) => { s.effort = (e.target as HTMLSelectElement).value as Settings['effort']; settingsChanged(); });
-  const seg = <K extends 'workflow' | 'shape' | 'units' | 'dxfUnits'>(key: K, after: () => void, id: string = key) =>
+  const seg = <K extends 'workflow' | 'shape' | 'units' | 'dxfUnits' | 'sheetZoom'>(key: K, after: () => void, id: string = key) =>
     $(id).addEventListener('click', (e) => {
       const v = (e.target as HTMLElement).closest('button')?.dataset.v;
       if (!v || v === s[key]) return;
@@ -546,6 +548,8 @@ function bindControls() {
   seg('units', unitsChanged);
   seg('units', unitsChanged, 'chooserUnits');
   seg('dxfUnits', () => { s.dxfUnitsExplicit = true; saveSettings(); });
+  seg('sheetZoom', () => { fitSheets(); saveSettings(); });
+  new ResizeObserver(() => fitSheets()).observe($('sheetsPane'));
   $<HTMLInputElement>('shareCuts').addEventListener('change', (e) => { s.shareCuts = (e.target as HTMLInputElement).checked; syncControls(); settingsChanged(); });
   $<HTMLInputElement>('centerLayout').addEventListener('change', (e) => { s.centerLayout = (e.target as HTMLInputElement).checked; settingsChanged(); });
   $<HTMLInputElement>('showThrough').addEventListener('change', (e) => { s.showThrough = (e.target as HTMLInputElement).checked; saveSettings(); render(); });
@@ -920,6 +924,7 @@ function render() {
   const hasSheets = shownGroups().some((g) => g.result?.sheets.length);
   $('exportSection').hidden = !hasSheets;
   $('sideActions').hidden = !hasSheets;
+  $('sheetsBar').hidden = !hasSheets;
   renderStockNeed(cncView);
   renderSkipped();
   const host = $('sheets');
@@ -968,9 +973,37 @@ function render() {
     });
     host.appendChild(sec);
   });
+  fitSheets();
   applyStale(isStale());
   if (state.tab === 'gcode') cam.render();
   update3d();
+}
+
+/**
+ * Fit to view: cap each sheet drawing's height so the whole card (title, stats, drawing) fits in
+ * the pane without scrolling. Full width lets the drawing fill the pane's width instead.
+ */
+function fitSheets() {
+  const pane = $('sheetsPane');
+  const fit = state.settings.sheetZoom !== 'width';
+  $('sheets').classList.toggle('fit', fit);
+  const cs = getComputedStyle(pane);
+  const cards = pane.querySelectorAll<HTMLElement>('.sheetCard');
+  // The headings above the first sheet count too, so a single sheet shows whole without scrolling.
+  const above = cards.length ? cards[0].getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop - parseFloat(cs.paddingTop) : 0;
+  const room = pane.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - above;
+  for (const card of cards) {
+    const svg = card.querySelector<SVGSVGElement>(':scope > svg, :scope > .sheetFig > svg');
+    if (!svg) continue;
+    svg.style.maxHeight = '';
+    if (!fit || !pane.clientHeight) continue;
+    // Everything in the card but the drawing, measured with the drawing at its natural size.
+    const fig: Element = svg.parentElement === card ? svg : svg.parentElement!;
+    // The card's bottom margin, which merges with its group's when it is the group's last card.
+    const gap = Math.max(parseFloat(getComputedStyle(card).marginBottom), card.nextElementSibling ? 0 : parseFloat(getComputedStyle(card.parentElement!).marginBottom));
+    const chrome = card.getBoundingClientRect().height - fig.getBoundingClientRect().height + gap;
+    svg.style.maxHeight = `${Math.max(160, room - chrome)}px`;
+  }
 }
 
 /**
