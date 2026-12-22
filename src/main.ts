@@ -10,11 +10,13 @@ import { throughCuts, type ThroughCut, type ThroughPlan } from './through';
 import type { NestRequest, SuggestJob } from './nest.worker';
 import type { SuggestResult } from './suggest';
 import { toDxf, toSvg, type DxfSheet } from './dxf';
-import { CAM_DEFAULTS, DEFAULT_LIBRARY, DEFAULT_TOOLS, MACHINE_LABELS, STUDIO_TABLES, currentTable, parseTableCfg, gordixFit, type CamSettings } from './cam';
+import { CAM_DEFAULTS, DEFAULT_LIBRARY, DEFAULT_TOOLS, MACHINE_LABELS, STUDIO_TABLES, currentTable, parseTableCfg, gordixFit, stockSupport, type CamSettings } from './cam';
 import { CamWorkspace, type CamSheetRef } from './camView';
 import { FLIP_NAME, pinLength, planSides } from './twoSided';
 import { initTips } from './tip';
 import { setPlayState } from './icons';
+import { exportGroups } from './gcodeExport';
+import { SimTimeline, riskMarks, type TimelineFile } from './simTimeline';
 import { View3D, type Sheet3D, type SheetPlacement } from './view3d';
 import { fmtLen, toUnits, fromUnits, type Units } from './units';
 import { axesSvg } from './axesSvg';
@@ -32,6 +34,10 @@ type Settings = NestSettings & {
   /** DXF units follow the display units until the user picks them. */
   dxfUnitsExplicit: boolean;
   preset: string; showCuts: boolean; showThrough: boolean;
+  /** Visualize: turn the machine and the timeline red where it may tip. */
+  showRisk: boolean;
+  /** Visualize: stop playing on coming to each of those stretches. Only while they are shown. */
+  pauseOnRisk: boolean;
   /** Layout sheets: 'fit' sizes each drawing to the visible pane, 'width' fills the pane's width. */
   sheetZoom: 'fit' | 'width';
   /** DXF import: drawings are flat, so the stock thickness comes from here. */
@@ -58,7 +64,7 @@ const DEFAULTS: Settings = {
   sheetW: 2438.4, sheetH: 1219.2, preset: '2438.4x1219.2',
   edgeMargin: 12.7, kerf: 6.35, errorGap: 3.2, shareCuts: true, centerLayout: false,
   mode: 'easy', shape: 'true', rotation: 'free90', effort: 'normal',
-  units: 'mm', dxfUnits: 'mm', dxfUnitsExplicit: false, showCuts: false, showThrough: true, sheetZoom: 'fit', importThickness: 18, importUnits: 'auto',
+  units: 'mm', dxfUnits: 'mm', dxfUnitsExplicit: false, showCuts: false, showThrough: true, showRisk: true, pauseOnRisk: false, sheetZoom: 'fit', importThickness: 18, importUnits: 'auto',
   workflow: null,
   cnc: { sheet: 'table', sheetW: 2438.4, sheetH: 1219.2, stock: '2438.4x1219.2' }, // 'table': filled from the work area on load
   cam: CAM_DEFAULTS,
@@ -491,6 +497,9 @@ function syncControls() {
   $<HTMLInputElement>('centerLayout').checked = !!s.centerLayout;
   $<HTMLInputElement>('showCuts').checked = s.showCuts;
   $<HTMLInputElement>('showThrough').checked = s.showThrough;
+  $<HTMLInputElement>('showRisk').checked = s.showRisk;
+  $<HTMLInputElement>('pauseOnRisk').checked = s.pauseOnRisk;
+  applyRisk();
   $<HTMLInputElement>('errorGap').disabled = s.shareCuts;
   $('errorGapHint').hidden = !s.shareCuts;
   syncWorkflow();
@@ -554,6 +563,8 @@ function bindControls() {
   $<HTMLInputElement>('shareCuts').addEventListener('change', (e) => { s.shareCuts = (e.target as HTMLInputElement).checked; syncControls(); settingsChanged(); });
   $<HTMLInputElement>('centerLayout').addEventListener('change', (e) => { s.centerLayout = (e.target as HTMLInputElement).checked; settingsChanged(); });
   $<HTMLInputElement>('showThrough').addEventListener('change', (e) => { s.showThrough = (e.target as HTMLInputElement).checked; saveSettings(); render(); });
+  $<HTMLInputElement>('showRisk').addEventListener('change', (e) => { s.showRisk = (e.target as HTMLInputElement).checked; saveSettings(); applyRisk(); });
+  $<HTMLInputElement>('pauseOnRisk').addEventListener('change', (e) => { s.pauseOnRisk = (e.target as HTMLInputElement).checked; saveSettings(); applyRisk(); });
   $<HTMLInputElement>('showCuts').addEventListener('change', (e) => { s.showCuts = (e.target as HTMLInputElement).checked; saveSettings(); render(); });
 
   $<HTMLInputElement>('file').addEventListener('change', (e) => {
@@ -597,17 +608,13 @@ function bindControls() {
     setPlayState($('play'), view3d.isPlaying);
   });
   $<HTMLSelectElement>('simSheet').addEventListener('change', (e) => { simSheet = Number((e.target as HTMLSelectElement).value); updateMachining(); });
-  $('flipMark').addEventListener('click', () => {
-    if (view3d.flipAt === null) return;
-    view3d.setProgress(view3d.flipAt);
-    view3d.onProgress(view3d.flipAt);
-    view3d.play();
-    setPlayState($('play'), true);
-  });
+  $('flipMark').addEventListener('click', () => playFrom(view3d.flipAt));
   $<HTMLInputElement>('scrub').addEventListener('input', (e) => {
     view3d.pause();
     setPlayState($('play'), false);
-    view3d.setProgress(Number((e.target as HTMLInputElement).value) / 1000);
+    const at = Number((e.target as HTMLInputElement).value) / 1000;
+    view3d.setProgress(at);
+    fillScrub(at);
   });
 }
 
@@ -874,6 +881,7 @@ function showTab(tab: Tab) {
   $('stepParts').hidden = tab !== '3d';
   $('layoutSettings').hidden = tab !== 'sheets';
   $('camSettings').hidden = tab !== 'gcode';
+  $('simTimeline').hidden = tab !== 'visualize';
   if (tab === 'gcode') cam.render();
   autoplay3d();
   scheduleAutosave();
@@ -1210,6 +1218,7 @@ const cam = new CamWorkspace({
 const view3d = new View3D($('view3d'));
 view3d.onProgress = (t) => {
   $<HTMLInputElement>('scrub').value = String(Math.round(t * 1000));
+  fillScrub(t);
   if (t >= 1) setPlayState($('play'), false);
 };
 
@@ -1217,6 +1226,21 @@ view3d.onCaption = (text) => {
   $('simCaption').hidden = !text;
   if ($('simCaption').textContent !== text) $('simCaption').textContent = text;
 };
+
+view3d.onRiskPause = () => setPlayState($('play'), false);
+
+/** Play the animation from a point on its timeline. */
+function playFrom(at: number | null) {
+  if (at === null) return;
+  view3d.setProgress(at);
+  view3d.onProgress(at);
+  view3d.play();
+  setPlayState($('play'), true);
+}
+
+/** The files being run, down the left of the Visualize step. */
+const timeline = new SimTimeline($('simTimeline'), { file: (side, i) => playFrom(view3d.fileAt(side, i)), flip: () => playFrom(view3d.flipAt) });
+view3d.onMachining = (state) => timeline.update(state);
 
 /** Space between sheets laid side by side in the 3D view, mm. */
 const SHEET_GAP = 200;
@@ -1234,15 +1258,24 @@ function updateMachining() {
   pick.hidden = sheets.length < 2;
   pick.innerHTML = sheets.map((r, i) => `<option value="${i}" ${i === simSheet ? 'selected' : ''}>${esc(`${r.name}, ${r.group}`)}</option>`).join('');
   const ref = sheets[simSheet];
+  if (!ref) {
+    timeline.setEmpty(!isCnc() ? '' : c.twoSided ? 'Pack the parts on the Layout step to see their G-code run here.'
+      : 'To watch the G-code run here, tick Machine both sides on the G-code step.');
+  }
   // Planning and carving take a moment on a big sheet, so only when something changed.
   const key = ref ? JSON.stringify([simSheet, c, ref.sheet.w, ref.sheet.h, ref.sheet.kerf, ref.sheet.shapes.map((s) => [s.key, s.xform])]) + state.fileName : '';
   if (key === simKey) return;
   simKey = key;
-  if (!ref) { view3d.setMachining(null); markFlip(); return; }
+  if (!ref) { view3d.setMachining(null); markFlip(); markRisk(null); return; }
   const [a, b] = planSides(ref.sheet, c);
+  const files = exportGroups(ref, [a, b], c).flatMap((g) => g.items).flatMap((item): TimelineFile[] =>
+    (item.kind === 'table' ? [{ side: 2, index: 0, item }] : item.kind === 'cut' ? [{ side: item.side === 'b' ? 1 : 0, index: Number(item.id.split('-')[2]), item }] : []));
+  timeline.setJob({ title: `${ref.name}, ${ref.group}`, flip: `Flip ${FLIP_NAME[c.flip]}`, files });
   const { w, h } = ref.sheet;
   const table = currentTable(c);
+  const support = stockSupport(ref.sheet, c);
   view3d.setMachining({
+    support,
     w, h, t: a.job.stock, flip: c.flip, datum: c.datum, sides: [a.job.files, b.job.files],
     pins: a.info?.pins && a.table && { at: a.info.pins, diameter: c.pinDiameter, depth: c.pinDepth, length: pinLength(a.job.stock, c).shop ?? pinLength(a.job.stock, c).max, table: a.table.file },
     // The belts run to the table's corners; another machine has none, so stand them clear of the sheet.
@@ -1251,7 +1284,31 @@ function updateMachining() {
       : { x: w / 2 + 120, y: h / 2 + 120 },
   }, ref.si * (w + SHEET_GAP), -ref.gi * (h + SHEET_GAP));
   markFlip();
+  timeline.setRisks((side, i) => view3d.fileRisks(side, i));
+  markRisk(support);
 }
+
+/** Paint the timeline red where the machine may tip, and say why in the preview settings. */
+function markRisk(support: { edge: number } | null) {
+  const zones = view3d.riskZones;
+  $('scrubRisk').innerHTML = riskMarks(zones);
+  $('previewBox').hidden = view3d.flipAt === null; // only the machining has anything to warn about
+  $('riskHint').hidden = !zones.length || !support;
+  if (support) $('riskHint').textContent = `Red: the GORDIX is past what this stock can carry and may tip. Put scrap around the stock, or keep parts ${fmtLen(support.edge, state.settings.units)} from its edges.`;
+}
+
+/** Show or hide the tipping warnings, as the preview settings say. */
+function applyRisk() {
+  const on = state.settings.showRisk;
+  view3d.showRisk(on);
+  // Stopping for a warning that isn't shown would look like a fault, so this needs the one above.
+  view3d.pauseOnRisk(on && state.settings.pauseOnRisk);
+  $<HTMLInputElement>('pauseOnRisk').disabled = !on;
+  for (const id of ['viewPane', 'simTimeline']) $(id).classList.toggle('noRisk', !on);
+}
+
+/** The played part of the timeline. The bar is drawn behind the slider so it can carry the red zones. */
+function fillScrub(at: number) { $('scrubBar').style.setProperty('--done', `${at * 100}%`); }
 
 /** Put the flip icon over the point on the timeline where the stock turns over. */
 function markFlip() {

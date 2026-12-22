@@ -20,6 +20,8 @@ const CHANGELOG: { version: string; items: [string, string][] }[] = [
       ['Alignment pins.', 'Tick it to line the stock up on two pins in your table, so it need not be square. Run the table file first, and don\'t zero X or Y again.'],
       ['Export G-code.', 'One dialog lists every file: side A, side B, stock placement and air cuts, for each sheet. Tick what you want and save it all at once. File names sort in run order, and each sheet gets its own folder.'],
       ['Run sheet.', 'A printable checklist goes with the export: which file to run, which bit to load, when to zero and when to flip.'],
+      ['G-code run in Visualize.', 'The sidebar lists the files in run order and follows the cut, down to the line being run. Click a file to play from there.'],
+      ['Tipping warnings.', 'In Visualize the GORDIX and the timeline turn red where it drives past what the stock can carry. Preview settings can turn this off, or pause the animation there.'],
       ['Flip in Visualize.', 'A GORDIX cuts side A, the sheet turns over, and it cuts side B. Click the flip icon on the timeline to play from the flip.'],
     ],
   },

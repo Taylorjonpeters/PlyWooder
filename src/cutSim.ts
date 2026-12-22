@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { CamFile, Corner, Flip, Move } from './cam';
+import { leavesSupport } from './cam';
+import type { CamFile, Corner, Flip, Move, OpKind } from './cam';
 import { MACHINES } from './gcode';
 import { cornerPoint, flipCorner, flipPoint } from './twoSided';
 import { alignSquareHeight, alignSquareTriangles } from './alignSquare';
@@ -28,6 +29,8 @@ export type SimJob = {
   sides: [CamFile[], CamFile[]];
   /** Cable anchors, half the distance apart along X and Y from the sheet's centre. */
   anchors: { x: number; y: number };
+  /** How far from the sheet's centre the stock can carry the machine (stockSupport), or null when that doesn't limit it. */
+  support?: { x: number; y: number } | null;
 };
 
 /** Grid points for the whole stock: enough to show a 6 mm cut on a full sheet, and still quick to redraw. */
@@ -36,11 +39,25 @@ const BOARD = 200;
 const OP_NAME = { label: 'labels', pin: 'pin holes', pocket: 'pockets', hole: 'holes', outline: 'outlines' } as const;
 const smooth = (x: number) => { const k = Math.min(1, Math.max(0, x)); return k * k * (3 - 2 * k); };
 
-/** One side's router moves with the run time each ends at, seconds. */
-type Track = { m: Move; r: number; t: number }[];
+/** One side's router moves with the run time each ends at, seconds, and the file and move each one is. */
+type Track = { m: Move; r: number; t: number; file: number; move: number }[];
 
-/** `side` 2 is the bare table, drilled for pins before the stock goes on. */
-type Phase = { kind: 'in' | 'cut' | 'out' | 'lay' | 'flip' | 'done'; side: 0 | 1 | 2; dur: number };
+/** Side A, side B, and 2 for the bare table, drilled for pins before the stock goes on. */
+export type SimSide = 0 | 1 | 2;
+type Phase = { kind: 'in' | 'cut' | 'out' | 'lay' | 'flip' | 'done'; side: SimSide; dur: number };
+
+/** Where the machining has got to. */
+export type SimState = {
+  kind: Phase['kind']; side: SimSide;
+  /** The file being run, as its place in that side's files, and the move of it; meaningful while `kind` is `cut`. */
+  file: number; move: number; op: OpKind | null;
+  /** How much of each file has run, 0..1, by side then file. */
+  done: [number[], number[], number[]];
+  /** The stock has been turned over. */
+  flipped: boolean;
+  /** The machine is past what the stock can carry, so it may tip. */
+  risk: boolean;
+};
 
 export class CutSim {
   readonly group = new THREE.Group();
@@ -50,6 +67,13 @@ export class CutSim {
   readonly duration: number;
   private phases: Phase[];
   private tracks: [Track, Track, Track];
+  /** The run time each file starts and ends at, by side then file. */
+  private spans: [Span[], Span[], Span[]];
+  state: SimState | null = null;
+  /** When the machine is past what the stock can carry, in run time, by side. The table always carries it. */
+  private risks: [Range[], Range[], Range[]];
+  /** Whether the machine turns red there. */
+  showRisk = true;
   private pins: THREE.Mesh[] = [];
   private holes: THREE.Mesh[] = [];
   private machine = new GordixModel();
@@ -74,6 +98,9 @@ export class CutSim {
     this.owned.push(this.tex);
 
     this.tracks = [track(job.sides[0]), track(job.sides[1]), track(job.pins ? [job.pins.table] : [])];
+    this.spans = [spans(job.sides[0], this.tracks[0]), spans(job.sides[1], this.tracks[1]), spans(job.pins ? [job.pins.table] : [], this.tracks[2])];
+    const { support } = job;
+    this.risks = [0, 1, 2].map((s) => (support && s !== 2 ? riskRanges(this.tracks[s], job, support) : [])) as [Range[], Range[], Range[]];
     const cutTime = (k: Track) => {
       let mm = 0;
       for (let i = 1; i < k.length; i++) mm += Math.hypot(k[i].m.x - k[i - 1].m.x, k[i].m.y - k[i - 1].m.y);
@@ -225,6 +252,43 @@ export class CutSim {
     return this.phases.slice(0, i).reduce((a, p) => a + p.dur, 0) / this.duration;
   }
 
+  /** Where in the playing time a file starts to run, 0..1, or null when it isn't played (laser marks). */
+  fileAt(side: SimSide, file: number) {
+    const i = this.phases.findIndex((p) => p.kind === 'cut' && p.side === side), span = this.spans[side][file];
+    if (i < 0 || !span || span.to <= span.from) return null;
+    const before = this.phases.slice(0, i).reduce((a, p) => a + p.dur, 0);
+    // A hair in, so rounding can't leave it on the last move of the file before.
+    const f = span.from / this.tracks[side].at(-1)!.t + 1e-6;
+    return (before + f * this.phases[i].dur) / this.duration;
+  }
+
+  /** The stretches of the playing time, 0..1, where the machine may tip. */
+  get riskZones(): Range[] {
+    let at = 0;
+    return this.phases.flatMap((p) => {
+      const from = at, total = this.tracks[p.side].at(-1)?.t ?? 0;
+      at += p.dur;
+      return p.kind === 'cut' && total ? this.risks[p.side].map((r) => ({ from: (from + (r.from / total) * p.dur) / this.duration, to: (from + (r.to / total) * p.dur) / this.duration })) : [];
+    });
+  }
+
+  /** The same within one file's own run, 0..1. */
+  fileRisks(side: SimSide, file: number): Range[] {
+    const span = this.spans[side][file];
+    if (!span || span.to <= span.from) return [];
+    const at = (t: number) => (Math.min(span.to, Math.max(span.from, t)) - span.from) / (span.to - span.from);
+    return this.risks[side].map((r) => ({ from: at(r.from), to: at(r.to) })).filter((r) => r.to > r.from);
+  }
+
+  private stateAt(p: Phase, flipped: boolean, cutFrac: (s: SimSide) => number): SimState {
+    const done = ([0, 1, 2] as const).map((s) => {
+      const at = cutFrac(s) * (this.tracks[s].at(-1)?.t ?? 0);
+      return this.spans[s].map(({ from, to }) => (to > from ? Math.min(1, Math.max(0, (at - from) / (to - from))) : cutFrac(s) > 0 && at >= from ? 1 : 0));
+    }) as SimState['done'];
+    const track = this.tracks[p.side], now = track[Math.min(this.find(p.side, cutFrac(p.side)).i, track.length - 1)];
+    return { kind: p.kind, side: p.side, file: now?.file ?? -1, move: now?.move ?? 0, op: now?.m.op ?? null, done, flipped, risk: false };
+  }
+
   /** Show the job at `k` (0..1) of its playing time. Returns what is happening, in words. */
   set(k: number): string {
     let at = Math.min(1, Math.max(0, k)) * this.duration, i = 0;
@@ -236,6 +300,7 @@ export class CutSim {
       return c < 0 || i < c ? 0 : i > c ? 1 : f;
     };
     const { w, h, t, flip } = this.job;
+    this.state = this.stateAt(p, i > flipAt, cutFrac);
 
     this.cutTo(0, cutFrac(0));
     const poseB = this.cutTo(1, cutFrac(1));
@@ -253,6 +318,9 @@ export class CutSim {
     const away = p.kind === 'in' ? 1 - smooth(f) : p.kind === 'out' ? smooth(f) : p.kind === 'cut' ? 0 : 1;
     this.machine.object.visible = p.kind === 'in' || p.kind === 'cut' || p.kind === 'out';
     this.machine.showCables(away < 0.02);
+    const { support } = this.job;
+    this.state.risk = !!support && !!pose && p.kind === 'cut' && p.side !== 2 && leavesSupport([pose], this.job, support);
+    this.machine.setRisk(this.showRisk && this.state.risk);
     if (pose) {
       this.machine.setTool(pose.d);
       // Lifted off and set down from the front, the way it is carried on.
@@ -353,13 +421,67 @@ export class CutSim {
 function track(files: CamFile[]): Track {
   const out: Track = [];
   let t = 0;
-  for (const f of files) {
+  for (const [file, f] of files.entries()) {
     if (f.kind !== 'router') continue;
-    for (const m of f.moves) {
+    for (const [move, m] of f.moves.entries()) {
       const p = out.at(-1)?.m ?? m;
       t += Math.hypot(m.x - p.x, m.y - p.y, m.z - p.z) / (m.rapid ? MACHINES.gordix.rapidSpeed : Math.max(1, m.f));
-      out.push({ m, r: f.tool!.diameter / 2, t });
+      out.push({ m, r: f.tool!.diameter / 2, t, file, move });
     }
   }
   return out;
+}
+
+export type Range = { from: number; to: number };
+
+/** Stretches of a timeline, 0..1, with those too close together to tell apart joined into one. */
+export function joinNear(zones: Range[]): Range[] {
+  const out: Range[] = [];
+  for (const z of zones) {
+    const last = out.at(-1);
+    if (last && z.from - last.to < 0.003) last.to = z.to; else out.push({ ...z });
+  }
+  return out;
+}
+
+/**
+ * Where playing from `from` to `to` should stop: just inside the first stretch it comes into, or null.
+ * A stretch it is already in doesn't count, so playing on from a stop goes through to the next one.
+ */
+export function stopIn(zones: Range[], from: number, to: number): number | null {
+  const z = zones.find((r) => r.from > from && r.from <= to);
+  return z ? Math.min(z.to, z.from + 1e-6) : null;
+}
+
+/** The parts of a track, in run time, where the bit is more than `s` from the sheet's centre along X or Y. */
+function riskRanges(track: Track, sheet: { w: number; h: number }, s: { x: number; y: number }): Range[] {
+  const out: Range[] = [];
+  const push = (from: number, to: number) => {
+    if (to <= from) return;
+    const last = out.at(-1);
+    if (last && from - last.to < 1e-6) last.to = to; else out.push({ from, to });
+  };
+  track.forEach((b, i) => {
+    const a = track[i - 1] ?? b, t0 = track[i - 1]?.t ?? 0, at = (f: number) => t0 + f * (b.t - t0);
+    // The stretch of the move that is inside the carried rectangle; the rest is at risk.
+    let lo = 0, hi = 1;
+    for (const [p, q, half, r] of [[a.m.x, b.m.x, sheet.w / 2, s.x], [a.m.y, b.m.y, sheet.h / 2, s.y]]) {
+      const from = p - half, d = q - p, edge = r + 0.01; // leavesSupport's own tolerance
+      if (Math.abs(d) < 1e-9) { if (Math.abs(from) > edge) hi = -1; continue; }
+      const [f, g] = [(-edge - from) / d, (edge - from) / d];
+      lo = Math.max(lo, Math.min(f, g));
+      hi = Math.min(hi, Math.max(f, g));
+    }
+    if (lo >= hi) push(at(0), at(1));
+    else { push(at(0), at(lo)); push(at(hi), at(1)); }
+  });
+  return out;
+}
+
+type Span = Range;
+/** When each file runs. One that isn't in the track (laser marks) takes no time, where it would come. */
+function spans(files: CamFile[], track: Track): Span[] {
+  const end = new Map(track.map((k) => [k.file, k.t]));
+  let from = 0;
+  return files.map((_, i) => { const span = { from, to: end.get(i) ?? from }; from = span.to; return span; });
 }

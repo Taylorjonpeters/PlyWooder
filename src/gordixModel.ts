@@ -13,6 +13,11 @@ const CORNER = 120, CABLE_Z = 28;
 /** Corners anticlockwise from south-west: the order anchors take when sorted by angle. */
 const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const;
 
+/** The body's see-through colours, [colour, opacity]: walls, top, router walls, router top. */
+const CALM = [[0x23262b, 0.4], [0x4a5059, 0.28], [0x9aa2ac, 0.45], [0xf0f2f5, 0.55]] as const;
+/** The same when the machine may tip. */
+const RISK = [[0xb00d0d, 0.6], [0xe02020, 0.5], [0xc41414, 0.6], [0xff5a5a, 0.65]] as const;
+
 /** A cylinder along z, from z0 up to z0 + h. */
 function post(r: number, h: number, z0: number, segments = 24) {
   return new THREE.CylinderGeometry(r, r, h, segments).rotateX(Math.PI / 2).translate(0, 0, z0 + h / 2);
@@ -82,12 +87,14 @@ export class GordixModel {
   private anchors = CORNERS.map(() => new THREE.Vector3());
   private hasAnchors = false;
   private cablesOn = true;
+  /** The body's materials, in CALM's order. */
+  private tints = CALM.map(([color, opacity]) => clear(color, opacity));
+  private risk = false;
 
   constructor() {
     const pale = flat(0xb4bac2), paleTop = flat(0xe4e7eb);
     const b = this.body;
-    const shell = [clear(0x23262b, 0.4), clear(0x4a5059, 0.28)];
-    const router = [clear(0x9aa2ac, 0.45), clear(0xf0f2f5, 0.55)];
+    const shell = this.tints.slice(0, 2), router = this.tints.slice(2);
     const line = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false });
     const solid = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true });
 
@@ -134,6 +141,13 @@ export class GordixModel {
     this.setTool(6);
     this.setPose(0, 0, 0, 5);
     this.setAnchors(null);
+  }
+
+  /** Turn the body red, for where the machine may tip. */
+  setRisk(on: boolean) {
+    if (on === this.risk) return;
+    this.risk = on;
+    (on ? RISK : CALM).forEach(([color, opacity], i) => { this.tints[i].color.set(color); this.tints[i].opacity = opacity; });
   }
 
   /** Bit diameter, mm. */

@@ -62,6 +62,8 @@ export type WriteContext = {
   count: number;
   stock: number;
   cutDepth: number;
+  /** When given, filled with the line (from 0) each router move is written on. */
+  moveLines?: number[];
   /** The side of a two-sided job; absent for a one-sided one. */
   side?: SideInfo;
 };
@@ -170,7 +172,8 @@ export function writeGcode(file: CamFile, ctx: WriteContext): string {
     const { x, y } = at(mv);
     const z = flat ? safe : mv.z + lift;
     const dx = Math.abs(x - cx) > 1e-4, dy = Math.abs(y - cy) > 1e-4, dz = Math.abs(z - cz) > 1e-4;
-    if (!dx && !dy && !dz) continue;
+    // A move that goes nowhere writes nothing, so it stays on the line before.
+    if (!dx && !dy && !dz) { ctx.moveLines?.push(out.length - 1); continue; }
     const xy = `${dx || (mv.rapid && dy) ? ` X${c(x)}` : ''}${dy || (mv.rapid && dx) ? ` Y${c(y)}` : ''}`;
     if (mv.rapid) {
       // Studio puts F on rapids that move in XY only; Z-only rapids carry none.
@@ -178,6 +181,7 @@ export function writeGcode(file: CamFile, ctx: WriteContext): string {
     } else {
       line(`G1${xy}${dz ? ` Z${c(z)}` : ''}${fWord(mv.f)}`);
     }
+    ctx.moveLines?.push(out.length - 1);
     cx = x; cy = y; cz = z;
   }
   if (cz < safe - 1e-6) line(`G0 Z${c(safe)}`);

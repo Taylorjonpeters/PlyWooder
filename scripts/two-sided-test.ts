@@ -3,8 +3,11 @@
 import type { Part } from '../src/parts';
 import type { PlacedShape } from '../src/layout';
 import { area, type Poly } from '../src/geom';
-import { planSheet, CAM_DEFAULTS, DEFAULT_TOOLS, type CamSettings, type CamSheet, type Move } from '../src/cam';
+import { planSheet, stockSupport, leavesSupport, CAM_DEFAULTS, DEFAULT_TOOLS, type CamSettings, type CamSheet, type Move } from '../src/cam';
 import { writeBoundsGcode, writeGcode, writePenBoundsGcode } from '../src/gcode';
+import { CutSim, joinNear, stopIn, type SimSide } from '../src/cutSim';
+import { exportGroups } from '../src/gcodeExport';
+import { listing, windowStart } from '../src/simTimeline';
 import { CORNERS, cornerPoint, flipCorner, flipPoint, flipSheet, pinLength, planSides, type SideJob } from '../src/twoSided';
 
 let failures = 0;
@@ -217,6 +220,91 @@ test('8 x 25 mm pins suit 18 mm stock', () => {
   const l = pinLength(18, pinCfg());
   expect(l.shop === 25 && l.max === 26, JSON.stringify(l));
 });
+
+console.log('Visualize follows the G-code');
+{
+  // The wood grain is painted on a canvas, which Node hasn't got. Nothing here looks at it.
+  const paint = { createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {}, fillRect() {} };
+  (globalThis as unknown as { document: unknown }).document = { createElement: () => ({ width: 0, height: 0, getContext: () => paint }) };
+  const cfg = pinCfg({ labels: true, pocketTool: DEFAULT_TOOLS[1].id }), sides = planSides(sheet, cfg);
+  const files: [SimSide, number][] = [[2, 0], ...sides.flatMap((s, k) => s.job.files.map((_, i): [SimSide, number] => [k as SimSide, i]))];
+  const items = exportGroups({ label: 't', name: 't', group: 't', fileBase: 't', sheet }, sides, cfg).flatMap((g) => g.items);
+  const itemOf = ([side, i]: [SimSide, number]) => items.find((it) => it.id === (side === 2 ? 'table' : `cut-${side ? 'b' : 'a'}-${i}`))!;
+  const fileOf = ([side, i]: [SimSide, number]) => (side === 2 ? sides[0].table!.file : sides[side].job.files[i]);
+  const sim = new CutSim({
+    w: sheet.w, h: sheet.h, t: 18, flip: cfg.flip, datum: cfg.datum, sides: [sides[0].job.files, sides[1].job.files],
+    pins: { at: sides[0].info!.pins!, diameter: 8, length: 25, depth: 10, table: sides[0].table!.file }, anchors: { x: 400, y: 300 },
+  });
+  const played = files.filter((f) => fileOf(f).kind === 'router');
+  test('the job has a laser file and a side with several bits, or this proves little', () => {
+    expect(played.length === files.length - 1 && sides.some((s) => s.job.files.filter((f) => f.kind === 'router').length > 1), `${played.length} of ${files.length}`);
+  });
+  test('seeking to a file lands on its first move, with the ones before it done', () => {
+    files.forEach((f, n) => {
+      const at = sim.fileAt(...f);
+      if (fileOf(f).kind === 'laser') { expect(at === null, 'a laser file has no place in the animation'); return; }
+      sim.set(at!);
+      const s = sim.state!;
+      expect(s.kind === 'cut' && s.side === f[0] && s.file === f[1], `${f}: ${s.kind} ${s.side}/${s.file}`);
+      files.forEach((g, m) => { const d = s.done[g[0]][g[1]]; expect(m < n ? d === 1 : d < 0.01, `at ${f}, ${g} is ${d}`); });
+    });
+  });
+  test('everything is done at the end, and nothing at the start', () => {
+    sim.set(1); expect(files.every(([s, i]) => sim.state!.done[s][i] === 1) && sim.state!.flipped, 'end');
+    sim.set(0); expect(files.every(([s, i]) => sim.state!.done[s][i] === 0) && !sim.state!.flipped, 'start');
+  });
+  test('each move points at the line that goes where it goes', () => {
+    for (const f of played) {
+      const { lines, at } = listing(itemOf(f)), { moves: ms } = fileOf(f);
+      expect(at.length === ms.length, `${at.length} lines for ${ms.length} moves`);
+      let x = 0, y = 0, z = NaN, line = 0;
+      ms.forEach((m, i) => {
+        for (; line <= at[i]; line++) {
+          const word = (k: string) => { const v = lines[line].replace(/;.*/, '').match(new RegExp(`${k}(-?[\\d.]+)`)); return v && Number(v[1]); };
+          x = word('X') ?? x; y = word('Y') ?? y; z = word('Z') ?? z;
+        }
+        expect(near(x, m.x - sheet.w / 2, 2e-3) && near(y, m.y - sheet.h / 2, 2e-3) && near(z, m.z, 2e-3), `${f} move ${i}: line ${at[i] + 1} leaves ${x},${y},${z}`);
+      });
+    }
+  });
+  test('red stretches are exactly where the machine leaves the stock\'s support, never on the table', () => {
+    const support = { x: 120, y: 90 };
+    const make = (s: typeof support | null) => new CutSim({
+      w: sheet.w, h: sheet.h, t: 18, flip: cfg.flip, datum: cfg.datum, sides: [sides[0].job.files, sides[1].job.files], support: s,
+      pins: { at: sides[0].info!.pins!, diameter: 8, length: 25, depth: 10, table: sides[0].table!.file }, anchors: { x: 400, y: 300 },
+    });
+    const risky = make(support), zones = risky.riskZones;
+    expect(make(null).riskZones.length === 0, 'zones without a limit');
+    expect(zones.length > 1 && zones.every((z, i) => z.from < z.to && z.from >= (zones[i - 1]?.to ?? 0) && z.to <= 1), JSON.stringify(zones));
+    const seen = { on: 0, off: 0 };
+    for (let k = 0; k <= 1; k += 0.0007) {
+      if (zones.some((z) => Math.min(Math.abs(k - z.from), Math.abs(k - z.to)) < 1e-6)) continue;
+      risky.set(k);
+      const want = zones.some((z) => k > z.from && k < z.to);
+      expect(risky.state!.risk === want, `at ${k}: machine ${risky.state!.risk}, timeline ${want}`);
+      expect(!want || risky.state!.side !== 2, 'red on the table');
+      seen[want ? 'on' : 'off']++;
+    }
+    expect(seen.on > 20 && seen.off > 20, JSON.stringify(seen));
+    for (const [side, i] of played) {
+      const any = risky.fileRisks(side, i).length > 0;
+      expect(any === (side !== 2 && leavesSupport(fileOf([side, i]).moves, sheet, support)), `file ${side}/${i}: ${any}`);
+    }
+    expect(!!stockSupport(sheet, cfg), 'this small sheet should be limited on the GORDIX');
+  });
+  test('playing stops once on coming to each red stretch, and goes on from there', () => {
+    const zones = joinNear([{ from: 0.2, to: 0.3 }, { from: 0.301, to: 0.35 }, { from: 0.6, to: 0.7 }]);
+    expect(zones.length === 2, 'close stretches should be one');
+    const stops: number[] = [];
+    for (let at = 0; at < 1;) { const next = Math.min(1, at + 0.013), stop = stopIn(zones, at, next); if (stop !== null) stops.push(stop); at = stop ?? next; }
+    expect(stops.length === 2 && near(stops[0], 0.2, 1e-5) && near(stops[1], 0.6, 1e-5), JSON.stringify(stops));
+    expect(stops.every((s) => zones.some((z) => s > z.from && s <= z.to)), 'a stop has to be inside the stretch, so the machine is red');
+    expect(stopIn(zones, 0.25, 0.5) === null, 'starting inside a stretch should play on');
+  });
+  test('the window of lines stays inside the file', () => {
+    expect(windowStart(0, 50) === 0 && windowStart(25, 50) === 22 && windowStart(49, 50) === 43 && windowStart(2, 4) === 0, 'window');
+  });
+}
 
 console.log(failures ? `\n${failures} failure(s)` : '\nall two-sided checks passed');
 process.exit(failures ? 1 : 0);

@@ -20,6 +20,7 @@
   --sheet: #f3e7cf;
   --sheet-edge: #b9a27a;
   --cut: #d3452f;
+  --risk: #e01b1b;
   --pocket: #3d8b5a;
   --guide: #8b3fb3;
   --shared: #1f8a8a;
@@ -364,7 +365,7 @@ details.steps li { white-space: pre-wrap; }
   .brand { padding-top: var(--sp-4); }
   #fileSection { margin-top: 0; padding-bottom: var(--sp-4); border-bottom: 1px solid var(--line); }
   .main { order: 1; min-height: 80vh; }
-  #layoutSettings, #camSettings { order: 2; padding: var(--sp-4); background: var(--panel); border-top: 1px solid var(--line); }
+  #layoutSettings, #camSettings, #simTimeline { order: 2; padding: var(--sp-4); background: var(--panel); border-top: 1px solid var(--line); }
   .sideActions {
     position: fixed; left: 0; right: 0; bottom: 0; margin: 0; z-index: 5;
     grid-auto-flow: column; grid-auto-columns: 1fr;
@@ -645,3 +646,56 @@ svg.wand .spark { fill: currentColor; stroke: none; }
 .exportNotes { display: grid; gap: 2px; justify-items: start; min-width: 0; }
 .exportWarnings { font-size: var(--fs-sm); }
 .exportWarnings[hidden] { display: none; }
+
+/* Visualize sidebar: the G-code files in run order, on a rail that fills in as they run. */
+.run h3 { margin: var(--sp-2) 0 0; font-size: var(--fs-sm); }
+.run ol { list-style: none; margin: 0; padding: 0; }
+.run button { position: relative; display: flex; align-items: flex-start; gap: var(--sp-2); width: 100%; min-height: 0; padding: 6px var(--sp-2) 6px 0; border: 0; border-radius: var(--r-ctl); background: none; color: var(--ink); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; }
+.run button:hover:not(:disabled) { background: var(--bg); }
+.run button:disabled { cursor: default; opacity: 0.6; }
+.runDot { position: relative; z-index: 1; flex: none; width: 12px; height: 12px; margin: 3px 2px 0; border: 2px solid var(--field-line); border-radius: 50%; background: var(--panel); }
+.runFile { position: relative; }
+.runFile::before { content: ''; position: absolute; left: 7px; top: 12px; bottom: -12px; width: 2px; background: var(--line); }
+.runFile:last-child::before { display: none; }
+.runInfo { display: grid; flex: 1; min-width: 0; gap: 1px; }
+.runInfo small { color: var(--muted); font-size: var(--fs-xs); }
+.runOps { display: flex; flex-wrap: wrap; gap: 0 var(--sp-3); }
+.runOps .on { color: var(--ink); font-weight: 600; }
+.runName { overflow-wrap: anywhere; }
+.runBar { height: 3px; margin-top: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.runBar i { display: block; width: var(--done, 0%); height: 100%; background: var(--accent); }
+.runBar { position: relative; }
+.run .on > .runDot, .runFile.on .runDot { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.run .done > .runDot, .runFile.done .runDot { border-color: var(--accent); background: var(--accent); }
+.runFlip.on { font-weight: 600; }
+.runCode { margin: 2px 0 var(--sp-2) 24px; padding: 6px 0; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); font: 11px/1.6 ui-monospace, Consolas, monospace; overflow: hidden; }
+.runCode[hidden] { display: none; }
+.runCode div { display: flex; gap: var(--sp-2); padding: 0 var(--sp-2); min-height: 1.6em; color: var(--muted); white-space: nowrap; }
+.runCode span { flex: none; min-width: 4ch; text-align: right; opacity: 0.7; }
+.runCode code { font: inherit; overflow: hidden; text-overflow: ellipsis; }
+.runCode .on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--ink); }
+
+/* The Visualize timeline: its bar is drawn behind a see-through slider, so stretches can be red. */
+#scrub { position: relative; appearance: none; -webkit-appearance: none; height: 20px; margin: 0; background: none; cursor: pointer; }
+#scrub::-webkit-slider-runnable-track { height: 16px; background: none; }
+#scrub::-moz-range-track { height: 16px; background: none; }
+#scrub::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border: 2px solid var(--panel); border-radius: 50%; background: var(--accent); }
+#scrub::-moz-range-thumb { box-sizing: border-box; width: 16px; height: 16px; border: 2px solid var(--panel); border-radius: 50%; background: var(--accent); }
+#scrub:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.scrubBar { position: absolute; left: 8px; right: 8px; top: 50%; height: 6px; margin-top: -3px; border-radius: 3px; background: var(--field-line); }
+.scrubBar > i { position: absolute; inset: 0 auto 0 0; width: var(--done, 0%); border-radius: 3px; background: var(--accent); }
+.riskZone { position: absolute; top: 0; bottom: 0; min-width: 2px; background: var(--risk); }
+.runBar .riskZone { height: 100%; background: var(--risk); }
+.noRisk .riskZone, .noRisk #riskHint { display: none; }
+
+/* Preview settings: a small box in the corner of the 3D view. */
+#viewPane { position: relative; }
+.previewBox { position: absolute; top: var(--sp-3); right: var(--sp-3); z-index: 2; max-width: min(260px, calc(100% - 2 * var(--sp-3))); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); font-size: var(--fs-sm); }
+.previewBox[hidden], .plain .previewBox { display: none; }
+.previewBox summary { cursor: pointer; color: var(--muted); font-size: var(--fs-xs); }
+.previewBox[open] summary { margin-bottom: var(--sp-2); }
+.previewBox .hint { margin: var(--sp-2) 0 0; }
+/* What is still to come is dimmed, so progress shows on a stretch that is red from end to end. */
+.scrubBar::after, .runBar::after { content: ''; position: absolute; inset: 0 0 0 var(--done, 0%); background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.previewBox .check + .check { margin-top: var(--sp-1); }
+.previewBox .check:has(:disabled) { opacity: 0.5; }

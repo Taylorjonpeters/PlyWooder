@@ -23,7 +23,8 @@ export type ExportItem = {
   /** Estimated run time, for files that run the job. */
   seconds?: number;
   fileName: string;
-  text: () => string;
+  /** `moveLines`, when given, is filled with the line each of a router file's moves is written on. */
+  text: (moveLines?: number[]) => string;
   /** What the machine has to be carried over: its moves, the stock's edge, or null when it stands on the table. */
   support: Move[] | 'edge' | null;
 };
@@ -99,7 +100,7 @@ function jobItems(sheetRef: CamSheetRef, sides: SideJob[], s: SideJob, cfg: CamS
       title: air && s.info ? `Side ${sideKey(s).toUpperCase()}: ${title}` : title,
       note: '', ops: f.ops, seconds: estimateSeconds(f.moves, cfg.machine, start),
       fileName: `${sheetRef.fileBase}_${order.get(id)}_${sideFile(s)}${what}${air ? '_aircut' : ''}.gcode`,
-      text: () => writeGcode(f, { ...context(ref, s, cfg, air ? Math.max(1, cfg.airLift) : 0), index: i + 1, count }),
+      text: (moveLines) => writeGcode(f, { ...context(ref, s, cfg, air ? Math.max(1, cfg.airLift) : 0), index: i + 1, count, moveLines }),
       support: f.moves,
     }];
   });
@@ -113,8 +114,8 @@ function tableItem(sheetRef: CamSheetRef, sides: SideJob[], s: SideJob, cfg: Cam
     id: 'table', kind: 'table', side: 'a', bit: `${file.tool!.name} · ${num(file.tool!.diameter)} mm`,
     title: 'Table: pin holes', note: 'Run first, on the bare table', ops: file.ops,
     fileName: `${sheetRef.fileBase}_${runOrder(sides).get('table')}_table-pins_${num(file.tool!.diameter)}mm-bit.gcode`,
-    text: () => writeGcode(file, {
-      ...context(sheetRef, s, cfg), title: `${sheetRef.label} · table`, cutDepth: cfg.pinDepth, side: info, index: 1, count: 1,
+    text: (moveLines) => writeGcode(file, {
+      ...context(sheetRef, s, cfg), title: `${sheetRef.label} · table`, cutDepth: cfg.pinDepth, side: info, index: 1, count: 1, moveLines,
     }),
     support: null, // the machine stands on the table here, so there's no stock to run off
   }];

@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Part } from './parts';
 import { composeXform, type Region, type Xform } from './geom';
 import { plywoodMaterials, FACE_MM } from './plywood';
-import { CutSim, type SimJob } from './cutSim';
+import { CutSim, joinNear, stopIn, type Range, type SimJob, type SimSide, type SimState } from './cutSim';
 
 const EDGE_MM = 400;
 
@@ -127,6 +127,8 @@ export class View3D {
   onProgress: (t: number) => void = () => {};
   /** What the machining part of the animation is doing, or '' outside it. */
   onCaption: (text: string) => void = () => {};
+  /** Where the machining has got to, or null outside it. */
+  onMachining: (state: SimState | null) => void = () => {};
   /** The machining that follows the packing, and the share of the timeline packing takes. */
   private sim: { cut: CutSim; from: number } | null = null;
 
@@ -235,16 +237,52 @@ export class View3D {
     this.sim = null;
     if (job) {
       const cut = new CutSim(job);
+      cut.showRisk = this.riskShown;
       cut.group.position.set(ox, oy, 0);
       cut.box.translate(new THREE.Vector3(ox, oy, 0));
       this.scene.add(cut.group);
       this.sim = { cut, from: PACK_MS / (PACK_MS + cut.duration) };
     }
+    this.pauseOnRisk(this.stopsOn);
     this.setProgress(this.progress);
   }
 
   /** Where on the timeline the stock turns over (0..1), or null when nothing is flipped. */
   get flipAt() { return this.sim ? this.sim.from + (1 - this.sim.from) * this.sim.cut.flipAt : null; }
+
+  /** Playing stopped by itself, on coming to where the machine may tip. */
+  onRiskPause: () => void = () => {};
+  /** Where playing stops by itself; empty when it isn't asked to. */
+  private stops: Range[] = [];
+  private stopsOn = false;
+  /** Whether to stop playing on coming to each stretch where the machine may tip. */
+  pauseOnRisk(on: boolean) {
+    this.stopsOn = on;
+    this.stops = on ? joinNear(this.riskZones) : [];
+  }
+
+  /** Whether the machine turns red where it may tip. */
+  private riskShown = true;
+  showRisk(on: boolean) {
+    this.riskShown = on;
+    if (this.sim) this.sim.cut.showRisk = on;
+    this.setProgress(this.progress);
+  }
+
+  /** The stretches of the timeline (0..1) where the machine may tip. */
+  get riskZones() {
+    const from = this.sim?.from ?? 0;
+    return (this.sim?.cut.riskZones ?? []).map((r) => ({ from: from + (1 - from) * r.from, to: from + (1 - from) * r.to }));
+  }
+
+  /** The same within one file's run. */
+  fileRisks(side: SimSide, file: number) { return this.sim?.cut.fileRisks(side, file) ?? []; }
+
+  /** Where on the timeline a file starts to run (0..1), or null when it isn't played. */
+  fileAt(side: SimSide, file: number) {
+    const at = this.sim?.cut.fileAt(side, file) ?? null;
+    return at === null ? null : this.sim!.from + (1 - this.sim!.from) * at;
+  }
 
   /** Camera pose that fits `box` in view, looking along `dir` (z up). */
   private frame(box: THREE.Box3, dir: THREE.Vector3) {
@@ -269,6 +307,7 @@ export class View3D {
     this.actorGroup.visible = !cutting;
     if (this.sim) this.sim.cut.group.visible = cutting;
     this.onCaption(cutting ? this.sim!.cut.set((progress - from) / (1 - from)) : '');
+    this.onMachining(cutting ? this.sim!.cut.state : null);
     if (cutting) {
       if (this.userMoved) return;
       // Glide from the packed sheets down to the one being machined, then leave the view alone.
@@ -327,9 +366,12 @@ export class View3D {
   private tick() {
     if (this.playing) {
       const { from, t0, dur } = this.playing;
-      const t = Math.min(1, from + ((performance.now() - t0) / Math.max(1, dur)) * (1 - from));
+      const next = Math.min(1, from + ((performance.now() - t0) / Math.max(1, dur)) * (1 - from));
+      const stop = stopIn(this.stops, Math.max(from, this.progress), next);
+      const t = stop ?? next;
       this.setProgress(t);
       this.onProgress(t);
+      if (stop !== null) { this.playing = null; this.onRiskPause(); }
       if (t >= 1) this.playing = null;
     }
     this.controls.update();

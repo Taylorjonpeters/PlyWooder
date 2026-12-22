@@ -209,6 +209,8 @@
         </div>
         </div>
         <div id="camSettings" hidden></div>
+        <!-- Step 4: the G-code files in run order, following the animation (simTimeline.ts). -->
+        <div id="simTimeline" hidden></div>
 
         <details class="legal">
           <summary>Use at your own discretion</summary>
@@ -270,9 +272,16 @@
             <h2>Open a STEP or DXF file to get started</h2>
             <p>Each solid or closed outline becomes a part. Drop one anywhere on this page.</p>
           </div>
+          <details class="previewBox" id="previewBox" hidden>
+            <summary>Preview settings</summary>
+            <label class="check"><input type="checkbox" id="showRisk" /> Show tipping warnings</label>
+            <label class="check"><input type="checkbox" id="pauseOnRisk" /> Pause at tipping warnings</label>
+            <p class="hint" id="riskHint" hidden></p>
+          </details>
           <div class="player">
             <button id="play" aria-label="Play"><svg class="ico" aria-hidden="true"><use href="#i-play" /></svg></button>
             <span class="scrubWrap">
+              <span class="scrubBar" id="scrubBar" aria-hidden="true"><i></i><span id="scrubRisk"></span></span>
               <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Animation progress" />
               <button class="flipMark" id="flipMark" type="button" hidden><svg class="ico" aria-hidden="true"><use href="#i-flip" /></svg></button>
             </span>
