@@ -1,25 +1,27 @@
 import {
-  gordixFit, currentTable, stockKey, stockSupport, leavesSupport, DEFAULT_TOOLS, MACHINE_LABELS,
-  type CamJob, type CamSettings, type CamSheet, type Corner, type Move, type OpKind, type Tool,
+  gordixFit, currentTable, stockKey, DEFAULT_TOOLS, MACHINE_LABELS,
+  type CamJob, type CamSettings, type Corner, type Move, type Tool,
 } from './cam';
-import { writeGcode, writeBoundsGcode, writePenBoundsGcode, stockEdgeReach, estimateSeconds, cutLength, originPoint, MACHINES } from './gcode';
+import { stockEdgeReach, estimateSeconds, cutLength, originPoint, MACHINES } from './gcode';
 import { CORNERS, CORNER_NAME, FLIP_NAME, cornerPoint, flipCorner, pinLength, planSides, zeroCorner, type SideJob } from './twoSided';
 import { alignSquareHeight, alignSquareStl } from './alignSquare';
 import { tip } from './tip';
 import { BitLibraryModal } from './bitLibraryView';
+import { ExportModal, type PickedSheet } from './exportView';
+import { OP_NAME, boundsItem, exportGroups, fmtRun, penItem, sideKey, sideRef, supportShortfall, type CamSheetRef, type ExportItem } from './gcodeExport';
 import { icon, setPlayState } from './icons';
 import { fmtLen, type Units } from './units';
 import { axesSvg } from './axesSvg';
 import { gordixBadge } from './gordixBadge';
 
-/** One sheet of the current layout, as the workspace sees it. */
-/**
- * `label` is the full name (used in file headers); `name` and `group` are what the picker shows:
- * "Sheet 2" under the heading "18 mm stock".
- */
-export type CamSheetRef = { label: string; name: string; group: string; sheet: CamSheet; fileBase: string };
+export type { CamSheetRef };
+
+/** A file to save; plain text unless `type` says otherwise. */
+export type CamDownload = { name: string; text: string; type?: string; folder?: string };
 
 export type CamHost = {
+  /** The open file's name, for what covers the whole project. */
+  project: () => string;
   sheets: () => CamSheetRef[];
   /** The layout on screen is out of date, so nothing should be downloaded from it. */
   stale: () => boolean;
@@ -30,23 +32,17 @@ export type CamHost = {
   /** The layout's sheet already is the selected table's work area. */
   /** Go back to step 2, where the machine, table and sheet are set. */
   showLayout: () => void;
-  download: (name: string, text: string) => void;
-  /** Several files at once: into one folder the user picks, where the browser allows it. */
-  downloadMany: (files: { name: string; text: string }[]) => void;
+  /**
+   * Save files: several go into one folder the user picks, where the browser allows it. False when
+   * the user cancelled.
+   */
+  download: (files: CamDownload[]) => Promise<boolean>;
 };
 
-const OP_NAME: Record<OpKind, string> = { label: 'Labels', pin: 'Pin holes', pocket: 'Pockets', hole: 'Holes', outline: 'Outlines' };
 const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const fmtTime = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.round(s % 60);
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
-};
-/** Plain-words duration for the summary and file cards: "1 h 42 min", "6 min", "40 s". */
-const fmtRun = (s: number) => {
-  const mins = Math.round(s / 60);
-  if (mins < 1) return `${Math.max(1, Math.round(s))} s`;
-  const h = Math.floor(mins / 60), m = mins % 60;
-  return h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`;
 };
 const num = (v: number) => String(Math.round(v * 1000) / 1000);
 
@@ -83,6 +79,13 @@ export class CamWorkspace {
     jobChanged: () => { this.host.save(); this.renderSettings(); this.schedulePlan(); },
   });
 
+  private exporter = new ExportModal({
+    sheets: () => this.host.sheets(),
+    settings: () => this.host.settings(),
+    project: () => this.host.project(),
+    save: (picked, extra, done) => this.save(picked, extra, done),
+  });
+
   constructor(private host: CamHost) {
     const strip = this.$('camSheet');
     strip.addEventListener('click', (e) => {
@@ -97,7 +100,7 @@ export class CamWorkspace {
       e.preventDefault();
       this.pick(Math.max(0, Math.min(n - 1, to)), true);
     });
-    this.$('camDownloadAll').addEventListener('click', () => this.downloadAll());
+    this.$('camExport').addEventListener('click', () => { if (!this.host.stale()) this.exporter.open(this.index); });
     this.$('camSide').addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-side]');
       if (b) { this.pause(); this.sideIndex = Number(b.dataset.side); this.showSide(); }
@@ -178,13 +181,6 @@ export class CamWorkspace {
   /** The sheet the picker is on. */
   get sheetIndex() { return this.index; }
 
-  /** `ref` as one of its sides sees it. One-sided jobs keep their names. */
-  private sideRef(ref: CamSheetRef, s: SideJob): CamSheetRef {
-    if (!s.info) return ref;
-    const S = s.info.side.toUpperCase();
-    return { ...ref, sheet: s.sheet, label: `${ref.label} · side ${S}`, fileBase: `${ref.fileBase}_side${S}` };
-  }
-
   private plan() {
     const ref = this.host.sheets()[this.index];
     if (!ref) return;
@@ -198,7 +194,7 @@ export class CamWorkspace {
     const cfg = this.host.settings();
     this.sideIndex = Math.min(this.sideIndex, this.sides.length - 1);
     const side = this.sides[this.sideIndex];
-    const ref = this.cur = this.sideRef(sheetRef, side);
+    const ref = this.cur = sideRef(sheetRef, side);
     this.job = side.job;
     const seg = this.$('camSide');
     seg.hidden = !side.info;
@@ -228,38 +224,6 @@ export class CamWorkspace {
     const scrub = this.$('camScrub') as HTMLInputElement;
     scrub.max = String(this.timeline.length);
     this.setStep(this.timeline.length);
-  }
-
-  private fileName(ref: CamSheetRef, i: number, air = false, job = this.job!) {
-    const f = job.files[i];
-    const what = f.kind === 'laser' ? 'laser-labels' : `${num(f.tool!.diameter)}mm-bit`;
-    const n = job.files.length;
-    return `${ref.fileBase}${n > 1 ? `_${i + 1}-of-${n}` : ''}_${what}${air ? '_aircut' : ''}.gcode`;
-  }
-
-  /** The file that drills the table for the pins, when side A of this sheet has one. */
-  private tableFile(sheetRef: CamSheetRef, s: SideJob) {
-    if (!s.table) return null;
-    const cfg = { ...this.host.settings(), airCut: 0 };
-    const { file, info } = s.table;
-    return {
-      name: `${sheetRef.fileBase}_table-pins_${num(file.tool!.diameter)}mm-bit.gcode`,
-      text: writeGcode(file, {
-        cfg, sheetW: s.sheet.w, sheetH: s.sheet.h, title: `${sheetRef.label} · table`, index: 1, count: 1,
-        stock: s.job.stock, cutDepth: cfg.pinDepth, side: info,
-      }),
-    };
-  }
-
-  /** One file's G-code; `air` raises it by the air cut height for a dry run. */
-  private text(ref: CamSheetRef, i: number, air = false, side = this.sides[this.sideIndex]) {
-    const saved = this.host.settings();
-    const cfg = { ...saved, airCut: air ? Math.max(1, saved.airLift) : 0 };
-    const { job, info } = side;
-    return writeGcode(job.files[i], {
-      cfg, sheetW: ref.sheet.w, sheetH: ref.sheet.h, title: ref.label, index: i + 1, count: job.files.length,
-      stock: job.stock, cutDepth: job.cutDepth, side: info,
-    });
   }
 
   private renderFiles(ref: CamSheetRef, cfg: CamSettings) {
@@ -295,19 +259,13 @@ export class CamWorkspace {
       </div>`;
     }).join('');
     const stale = this.host.stale();
-    host.querySelector('[data-table-dl]')?.addEventListener('click', () => {
-      const sheetRef = this.host.sheets()[this.index];
-      const f = sheetRef && this.tableFile(sheetRef, this.sides[this.sideIndex]);
-      if (f) this.host.download(f.name, f.text); // the machine stands on the table here, so there's no stock to run off
-    });
+    host.querySelector('[data-table-dl]')?.addEventListener('click', () => this.saveItems((it) => it.id === 'table'));
     for (const b of host.querySelectorAll<HTMLButtonElement>('[data-dl]')) {
       b.disabled = stale;
-      b.addEventListener('click', () => {
-        const i = Number(b.dataset.dl);
-        this.checkSupport(ref, [job.files[i].moves], () => this.host.download(this.fileName(ref, i), this.text(ref, i)));
-      });
+      const id = `cut-${sideKey(this.sides[this.sideIndex])}-${b.dataset.dl}`;
+      b.addEventListener('click', () => this.saveItems((it) => it.id === id));
     }
-    (this.$('camDownloadAll') as HTMLButtonElement).disabled = !this.sides.some((s) => s.job.files.length) || stale;
+    (this.$('camExport') as HTMLButtonElement).disabled = !this.sides.some((s) => s.job.files.length) || stale;
     const bounds = document.getElementById('camBounds') as HTMLButtonElement | null;
     if (bounds) bounds.disabled = this.boundsBlocked();
     const air = document.getElementById('camAirDl') as HTMLButtonElement | null;
@@ -337,77 +295,45 @@ export class CamWorkspace {
     return !this.sides.some((s) => s.job.files.length) || this.host.stale();
   }
 
-  /** Every router and laser file of the sheet: both sides' when it is cut from two. */
-  private allFiles() { return this.sides.flatMap((s) => s.job.files); }
-
-  private downloadBounds() {
-    const ref = this.cur;
-    if (!ref || !this.job || this.boundsBlocked()) return;
-    const text = writeBoundsGcode(this.allFiles(), {
-      side: this.sides[this.sideIndex].info,
-      cfg: { ...this.host.settings(), airCut: 0 }, sheetW: ref.sheet.w, sheetH: ref.sheet.h, title: ref.label,
-      stock: this.job.stock, cutDepth: this.job.cutDepth,
-    });
-    // It goes to the stock's corner, which is always past what the stock alone supports.
-    if (text) this.checkSupport(ref, 'edge', () => this.host.download(`bounds_${ref.fileBase}.gcode`, text));
+  /** Save the files of the sheet on screen that `want` picks. */
+  private saveItems(want: (it: ExportItem) => boolean) {
+    const ref = this.host.sheets()[this.index];
+    if (!ref || this.host.stale()) return;
+    const items = exportGroups(ref, this.sides, this.host.settings()).flatMap((g) => g.items).filter(want);
+    this.save([{ ref, items }]);
   }
 
-  /** Pen plotter file that draws the rectangle the cuts reach on the material. */
-  private downloadPenBounds() {
-    const ref = this.cur;
-    if (!ref || !this.job || this.boundsBlocked()) return;
-    const text = writePenBoundsGcode(this.allFiles(), {
-      side: this.sides[this.sideIndex].info,
-      cfg: { ...this.host.settings(), airCut: 0 }, sheetW: ref.sheet.w, sheetH: ref.sheet.h, title: ref.label,
-      stock: this.job.stock, cutDepth: this.job.cutDepth,
+  /** Bounds or pen file for the side on screen. */
+  private downloadEdge(make: typeof boundsItem) {
+    const ref = this.host.sheets()[this.index];
+    if (!ref || this.boundsBlocked()) return;
+    const item = make(ref, this.sides, this.sides[this.sideIndex], this.host.settings());
+    if (item) this.save([{ ref, items: [item] }]);
+  }
+
+  /** Save files, first warning about any that run off the stock. `done` is not called on a cancel. */
+  private save(picked: PickedSheet[], extra: CamDownload[] = [], done?: () => void) {
+    const files = picked.flatMap((p) => p.items.map((it) => ({ it, folder: p.folder })));
+    if (!files.length) return;
+    this.checkSupport(picked, () => {
+      void this.host.download([...extra, ...files.map(({ it, folder }) => ({ name: it.fileName, text: it.text(), folder }))]).then((saved) => { if (saved) done?.(); });
     });
-    // No stock-support check: the pen marks where the stock goes, so the machine stands on the table.
-    if (text) this.host.download(`pen-bounds_${ref.fileBase}.gcode`, text);
   }
 
   /**
-   * The router files raised by the air cut height, so the whole job runs in the air. Laser label
-   * files are left out: the laser would still mark the material.
-   */
-  private downloadAir() {
-    if (this.boundsBlocked()) return;
-    this.saveSides(true);
-  }
-
-  /** Save this sheet's files, both sides' when there are two; `air` for the dry run versions. */
-  private saveSides(air: boolean) {
-    const sheetRef = this.host.sheets()[this.index];
-    if (!sheetRef) return;
-    const all = this.sides.flatMap((s) => {
-      const ref = this.sideRef(sheetRef, s);
-      return s.job.files.flatMap((f, i) => (air && f.kind !== 'router' ? [] : [{ ref, s, i, moves: f.moves }]));
-    });
-    this.checkSupport(sheetRef, all.map((f) => f.moves), () =>
-      this.host.downloadMany([
-        ...(air ? [] : this.sides.flatMap((s) => this.tableFile(sheetRef, s) ?? [])),
-        ...all.map(({ ref, s, i }) => ({ name: this.fileName(ref, i, air, s.job), text: this.text(ref, i, air, s) })),
-      ]));
-  }
-
-  private downloadAll() {
-    this.saveSides(false);
-  }
-
-  /**
-   * On the GORDIX, warn before a download whose moves (one list per file, or `'edge'` for the dry run files
-   * that go to the stock's edge) leave what the stock alone can carry the machine over. The user
+   * On the GORDIX, warn before a download whose moves leave what the stock alone can carry the machine over. The user
    * can add scrap around the stock and download anyway, or go back to the Layout step's margins.
    */
-  private checkSupport(ref: CamSheetRef, files: Move[][] | 'edge', go: () => void) {
-    const s = stockSupport(ref.sheet, this.host.settings());
-    const crosses = s && (files === 'edge' || files.some((m) => leavesSupport(m, ref.sheet, s)));
-    if (!s || !crosses) { go(); return; }
+  private checkSupport(picked: PickedSheet[], go: () => void) {
+    const cfg = this.host.settings();
+    const edges = picked.flatMap((p) => supportShortfall(p.ref.sheet, p.items, cfg) ?? []);
+    if (!edges.length) { go(); return; }
     const root = document.createElement('div');
     root.className = 'modal';
     root.innerHTML = `<div class="modalBox supportBox" role="alertdialog" aria-modal="true" aria-labelledby="supportTitle" aria-describedby="supportText">
         <header class="modalHead"><h2 id="supportTitle">Tool path crosses bounds of stock</h2></header>
         <div class="supportBody" id="supportText">
-          <p>Please add scrap for support, or keep parts ${this.len(s.edge)} from the stock's edges.</p>
+          <p>Please add scrap for support, or keep parts ${this.len(Math.max(...edges))} from the stock's edges.</p>
         </div>
         <footer class="modalFoot">
           <button class="ghost" type="button" data-act="cancel">Cancel</button>
@@ -426,6 +352,7 @@ export class CamWorkspace {
       close();
       if (act === 'scrap') go();
       else if (act === 'margin') {
+        this.exporter.close();
         this.host.showLayout();
         const m = document.getElementById('edgeMargin') as HTMLInputElement | null;
         m?.scrollIntoView({ block: 'center' });
@@ -764,7 +691,7 @@ export class CamWorkspace {
   private downloadSquare() {
     const ref = this.cur ?? this.host.sheets()[0];
     const height = alignSquareHeight(this.job?.stock ?? ref?.sheet.thickness ?? 18);
-    this.host.download(`alignment-square_100x100x${num(height)}mm.stl`, alignSquareStl(height));
+    void this.host.download([{ name: `alignment-square_100x100x${num(height)}mm.stl`, text: alignSquareStl(height) }]);
   }
 
   /** One delegated listener set for the settings panel, which is re-rendered often. */
@@ -817,7 +744,7 @@ export class CamWorkspace {
       if (el.id === 'camToLayout') {
         this.host.showLayout();
       } else if (el.id === 'camBounds') {
-        this.downloadBounds();
+        this.downloadEdge(boundsItem);
       } else if (el.dataset.datum) {
         c.datum = el.dataset.datum as Corner;
         changed(true);
@@ -829,9 +756,9 @@ export class CamWorkspace {
       } else if (el.id === 'camSquare') {
         this.downloadSquare();
       } else if (el.id === 'camPenBounds' || el.id === 'camPenOutline') {
-        this.downloadPenBounds();
+        this.downloadEdge(penItem);
       } else if (el.id === 'camAirDl') {
-        this.downloadAir();
+        this.saveItems((it) => it.id.startsWith('air-'));
       } else if (el.id === 'camLibrary') {
         this.library.open();
       } else if (el.id === 'camAddTool') {

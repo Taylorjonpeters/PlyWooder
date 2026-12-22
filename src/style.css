@@ -612,3 +612,36 @@ svg.wand .spark { fill: currentColor; stroke: none; }
 .player .flipMark[hidden] { display: none; }
 .flipMark .ico { width: 16px; height: 16px; }
 .flipMark.flipY .ico { transform: rotate(90deg); }
+
+/* Export G-code dialog: sheet, then group, then file, each level indented under its checkbox. */
+.exportBox { width: min(640px, 100%); }
+.exportBox input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
+.exportBox small { color: var(--muted); font-size: var(--fs-xs); }
+.exportBulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); background: var(--bg); font-size: var(--fs-sm); }
+.exportBulk[hidden] { display: none; }
+.exportBulk label { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; color: var(--ink); cursor: pointer; }
+.exportBody { flex: 1; min-height: 0; overflow-y: auto; }
+.exportSheet { padding: 0 var(--sp-4); border-bottom: 1px solid var(--line); }
+.exportSheet:last-child { border-bottom: 0; }
+.exportSheet[open] { padding-bottom: var(--sp-3); }
+.exportSheet summary { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) 0; cursor: pointer; list-style: none; }
+.exportSheet summary::-webkit-details-marker { display: none; }
+.exportSheet summary::after { content: ''; width: 7px; height: 7px; margin: 0 4px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg) translate(-2px, -2px); }
+.exportSheet[open] summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
+.exportSheet summary input { margin-top: 0; }
+.exportSheet summary small { margin-left: auto; }
+.exportSheet .warn { margin: 0 0 var(--sp-2) 24px; }
+.exportGroup { padding-left: 24px; }
+.exportGroup + .exportGroup { margin-top: var(--sp-2); }
+.exportGroupHead, .exportFile { display: flex; flex-direction: row; align-items: flex-start; gap: var(--sp-2); margin: 0; padding: 5px 0; color: var(--ink); font-size: var(--fs-sm); cursor: pointer; }
+.exportGroupHead span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-2); }
+.exportFile { margin-left: 24px; }
+.exportFile span { display: grid; min-width: 0; }
+.exportFile b { font-weight: 500; }
+.exportName { overflow-wrap: anywhere; }
+.exportWarnCount { padding: 1px 8px; border: 1px solid var(--accent); border-radius: 999px; font-size: var(--fs-xs); white-space: nowrap; }
+.exportRun { display: flex; flex-direction: row; align-items: flex-start; gap: var(--sp-2); margin: 0; padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); color: var(--ink); font-size: var(--fs-sm); cursor: pointer; }
+.exportRun span { display: grid; }
+.exportNotes { display: grid; gap: 2px; justify-items: start; min-width: 0; }
+.exportWarnings { font-size: var(--fs-sm); }
+.exportWarnings[hidden] { display: none; }

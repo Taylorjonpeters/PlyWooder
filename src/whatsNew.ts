@@ -18,6 +18,8 @@ const CHANGELOG: { version: string; items: [string, string][] }[] = [
       ['Squareness.', 'Without pins, side B is only as accurate as the stock\'s corners. Draw stock edge with pen draws the whole outline, so you can check the stock after the flip.'],
       ['Alignment square.', 'A printable .stl to screw down at the datum corner, before and after the flip.'],
       ['Alignment pins.', 'Tick it to line the stock up on two pins in your table, so it need not be square. Run the table file first, and don\'t zero X or Y again.'],
+      ['Export G-code.', 'One dialog lists every file: side A, side B, stock placement and air cuts, for each sheet. Tick what you want and save it all at once. File names sort in run order, and each sheet gets its own folder.'],
+      ['Run sheet.', 'A printable checklist goes with the export: which file to run, which bit to load, when to zero and when to flip.'],
       ['Flip in Visualize.', 'A GORDIX cuts side A, the sheet turns over, and it cuts side B. Click the flip icon on the timeline to play from the flip.'],
     ],
   },

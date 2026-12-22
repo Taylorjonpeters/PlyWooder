@@ -14,7 +14,8 @@
     "test:labels": "tsx scripts/label-test.ts",
     "test:through": "tsx scripts/through-test.ts",
     "test:two-sided": "tsx scripts/two-sided-test.ts",
-    "test:square": "tsx scripts/align-square-test.ts"
+    "test:square": "tsx scripts/align-square-test.ts",
+    "test:export": "tsx scripts/export-test.ts"
   },
   "dependencies": {
     "@fontsource-variable/schibsted-grotesk": "^5.3.0",

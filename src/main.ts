@@ -1186,6 +1186,7 @@ function camSheets(): (CamSheetRef & { gi: number; si: number })[] {
 }
 
 const cam = new CamWorkspace({
+  project: () => baseName(),
   sheets: camSheets,
   stale: isStale,
   settings: () => state.settings.cam,
@@ -1199,8 +1200,7 @@ const cam = new CamWorkspace({
     else updateRepack();
   },
   showLayout: () => showTab('sheets'),
-  download: (name, text) => download(name, text, 'text/plain'),
-  downloadMany: (files) => saveFiles(files.map((f) => ({ ...f, type: 'text/plain' }))),
+  download: (files) => saveFiles(files.map((f) => ({ type: 'text/plain', ...f }))),
 });
 
 // ---------------------------------------------------------------------------
