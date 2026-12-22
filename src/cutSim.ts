@@ -26,7 +26,7 @@ export type SimJob = {
   pins?: { at: { x: number; y: number }[]; diameter: number; length: number; depth: number; table: CamFile };
   /** Side A's files, then side B's. */
   sides: [CamFile[], CamFile[]];
-  /** Belt anchors, half the distance apart along X and Y from the sheet's centre. */
+  /** Cable anchors, half the distance apart along X and Y from the sheet's centre. */
   anchors: { x: number; y: number };
 };
 
@@ -252,12 +252,12 @@ export class CutSim {
 
     const away = p.kind === 'in' ? 1 - smooth(f) : p.kind === 'out' ? smooth(f) : p.kind === 'cut' ? 0 : 1;
     this.machine.object.visible = p.kind === 'in' || p.kind === 'cut' || p.kind === 'out';
-    this.machine.showBelts(away < 0.02);
+    this.machine.showCables(away < 0.02);
     if (pose) {
       this.machine.setTool(pose.d);
       // Lifted off and set down from the front, the way it is carried on.
       const top = p.side === 2 ? 0 : t;
-      this.machine.setPose(pose.x, pose.y - away * 500, top + away * 420, top + pose.z + away * 420, pose.spin);
+      this.machine.setPose(pose.x, pose.y - away * 500, top + away * 420, top + pose.z + away * 420);
     }
     if (p.side === 2) return p.kind === 'cut' ? 'Table: pin holes' : 'Table';
     if (p.kind === 'lay') return 'Lay the stock on';
@@ -297,7 +297,7 @@ export class CutSim {
     const b = track[Math.min(i, track.length - 1)], a = i > 0 ? track[Math.min(i, track.length) - 1] : b;
     const g = i >= track.length ? 1 : f;
     const mix = (p: number, q: number) => p + (q - p) * g;
-    return { x: mix(a.m.x, b.m.x), y: mix(a.m.y, b.m.y), z: mix(a.m.z, b.m.z), d: b.r * 2, op: b.m.op, spin: (performance.now() / 40) % (Math.PI * 2) };
+    return { x: mix(a.m.x, b.m.x), y: mix(a.m.y, b.m.y), z: mix(a.m.z, b.m.z), d: b.r * 2, op: b.m.op };
   }
 
   /** Bring one side's cuts to fraction `k` of its run. Going back starts that side over. */
