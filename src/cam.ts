@@ -9,6 +9,7 @@ import { strokeText, textWidth } from './font';
  *
  * A sheet is cut as a sequence of operations:
  *   labels   part names marked with the laser, while the sheet is whole
+ *   pins     registration pin holes, on the first side of a two-sided sheet
  *   pockets  partial-depth clearing, while the parts are still held by the sheet
  *   holes    through holes and slots, before the part around them is freed: a closed loop each,
  *            or cleared out completely when small (clearOffcutsUpTo), so no loose offcut is left
@@ -55,6 +56,28 @@ export type LibraryBit = Tool & { folder: string };
 export type BitLibrary = { folders: string[]; bits: LibraryBit[] };
 
 export type MachineId = 'gordix' | 'grbl';
+
+/** A corner of the stock as it lies on the machine: lower or upper, then left or right. */
+export type Corner = 'll' | 'lr' | 'ul' | 'ur';
+/** How the stock is turned over: 'x' left to right (X mirrors), 'y' bottom to top (Y mirrors). */
+export type Flip = 'x' | 'y';
+/**
+ * What a side does with holes and outlines: cut them right through, leave them to the other side,
+ * or cut half: the first side to just past the middle, the second to meet it.
+ */
+export type ThroughMode = 'full' | 'none' | 'first' | 'second';
+/** Which side of a two-sided job a file is for. `datum` is where the datum corner is on this side. */
+export type SideInfo = {
+  /** 'table' is the file that drills the registration pins' holes in the bare table. */
+  side: 'a' | 'b' | 'table';
+  flip: Flip; datum: Corner; through: ThroughMode;
+  /**
+   * Set when pins register the stock: their centres on this side. X0 Y0 then has to stay where side
+   * A put it, so `zero` is the corner a corner origin sits on, whichever side is up.
+   */
+  pins?: Pt[];
+  zero?: Corner;
+};
 
 export type CamSettings = {
   machine: MachineId;
@@ -114,6 +137,26 @@ export type CamSettings = {
    * per download by the G-code view, never saved as a standing setting.
    */
   airCut: number;
+  /** Machine both faces of the sheet: side A, turn it over, side B (src/twoSided.ts). */
+  twoSided: boolean;
+  /** The stock corner both sides are registered on, as it lies for side A. */
+  datum: Corner;
+  flip: Flip;
+  /** The side that cuts holes and outlines through, or half from each. */
+  throughSide: 'a' | 'b' | 'both';
+  /** Register the flip on two pins through the stock into the table, instead of on its corner. */
+  pins: boolean;
+  pinDiameter: number;
+  /** How much wider than the pin its holes are cut, mm. */
+  pinClearance: number;
+  /** How deep the pins sit in the table, mm. */
+  pinDepth: number;
+  /** 'auto' finds a clear spot; 'set' uses pinInset and pinOffset, so one set of table pins fits every sheet. */
+  pinPlace: 'auto' | 'set';
+  /** In from both of the edges that swap places in the flip, mm. */
+  pinInset: number;
+  /** Up from the lower edge (flip left to right) or across from the left edge (bottom to top), mm. */
+  pinOffset: number;
 };
 
 export const DEFAULT_TOOLS: Tool[] = ([
@@ -152,10 +195,12 @@ export const CAM_DEFAULTS: CamSettings = {
   clearOffcuts: true, clearOffcutsUpTo: 100,
   tabs: true, tabsOnHoles: true, tabHeight: 3, tabWidth: 5, tabSpacing: 400,
   labels: false, labelHeight: 12, laserFeed: 1000, laserPower: 60, airCut: 0, airLift: 25, penDepth: 1,
+  twoSided: false, datum: 'll', flip: 'x', throughSide: 'b',
+  pins: false, pinDiameter: 8, pinClearance: 0.2, pinDepth: 10, pinPlace: 'auto', pinInset: 30, pinOffset: 30,
 };
 
-export type OpKind = 'label' | 'pocket' | 'hole' | 'outline';
-export const OP_ORDER: OpKind[] = ['label', 'pocket', 'hole', 'outline'];
+export type OpKind = 'label' | 'pin' | 'pocket' | 'hole' | 'outline';
+export const OP_ORDER: OpKind[] = ['label', 'pin', 'pocket', 'hole', 'outline'];
 
 /** One straight move in sheet coordinates (lower-left origin). Laser moves keep z at 0. */
 export type Move = { rapid: boolean; x: number; y: number; z: number; f: number; op: OpKind; laser?: boolean; tab?: boolean };
@@ -501,8 +546,20 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
     }
   };
 
+  /** Straight down in pecks, clearing the chips between them: for a hole the bit's own size. */
+  const drill = (p: Pt, depth: number, op: OpKind) => {
+    rapidTo(p, op);
+    let from = 0;
+    for (const z of levels(depth, tool.depthPerPass)) {
+      zTo(from, op);
+      zTo(z, op);
+      push({ rapid: true, x: p.x, y: p.y, z: safe, op });
+      from = z;
+    }
+  };
+
   const finish = () => { if (moves.length && cur.z < safe) push({ rapid: true, x: cur.x, y: cur.y, z: safe, op: moves[moves.length - 1].op }); return moves; };
-  return { cutPath, finish, get pos() { return { x: cur.x, y: cur.y }; } };
+  return { cutPath, drill, finish, get pos() { return { x: cur.x, y: cur.y }; } };
 }
 
 /** Closed loops in nearest-neighbour order from `start`, each starting at its closest vertex. */
@@ -521,21 +578,62 @@ function orderLoops(loops: Poly[], start: Pt): Pt[][] {
   return out;
 }
 
-export function planSheet(sheet: CamSheet, cfg: CamSettings): CamJob {
+/** The bit that cuts pin holes, and the width it cuts them to. */
+export const pinTool = (cfg: CamSettings) => ({ tool: toolById(cfg, cfg.holeTool), width: cfg.pinDiameter + Math.max(0, cfg.pinClearance) });
+
+/** Cut a pin hole at each centre, `depth` deep, cleared from the middle out. */
+function cutPins(w: ReturnType<typeof routerWriter>, pins: Pt[], cfg: CamSettings, depth: number) {
+  const { tool, width } = pinTool(cfg);
+  const wall = (width - tool.diameter) / 2;
+  const step = Math.max(0.05, tool.diameter * Math.min(0.9, Math.max(0.1, cfg.stepover)));
+  for (const p of pins) {
+    w.drill(p, depth, 'pin');
+    if (wall < 0.02) continue;
+    const rings = Math.ceil(wall / step - 1e-9);
+    for (let k = 1; k <= rings; k++) {
+      const ring = circle(p, (wall * k) / rings, 48);
+      w.cutPath([...ring, ring[0]], true, depth, 'pin', -Infinity, false);
+    }
+  }
+}
+
+/** The file that puts the pins' holes in the bare table. Its Z0 is the table's top. */
+export function planPinTable(pins: Pt[], cfg: CamSettings): CamFile {
+  const { tool } = pinTool(cfg);
+  const w = routerWriter(tool, cfg);
+  cutPins(w, pins, cfg, cfg.pinDepth);
+  return { kind: 'router', tool, ops: ['pin'], moves: w.finish() };
+}
+
+/** How far past the middle each side cuts when a through cut is split, so the two halves meet, mm. */
+const HALF_OVERLAP = 0.5;
+
+/**
+ * `through`: this side's share of the holes and outlines; leave it out for a one-sided job.
+ * `pins`: registration pin holes to put through the stock before anything else.
+ */
+export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMode, pins: Pt[] = []): CamJob {
   const warnings: string[] = [];
   const stock = cfg.stockActual[stockKey(sheet.thickness)] || sheet.thickness;
-  const cutDepth = stock + Math.max(0, cfg.throughExtra);
-  const tabTop = -stock + cfg.tabHeight;
-  const useTabs = cfg.tabs && cfg.tabHeight > 0 && cfg.tabWidth > 0;
-  if (useTabs && cfg.tabHeight >= stock) warnings.push('Tabs are as tall as the stock. Lower the tab height.');
+  const half = through === 'first' || through === 'second';
+  const cutsThrough = through !== 'none';
+  const fullDepth = stock + Math.max(0, cfg.throughExtra);
+  const cutDepth = half ? stock / 2 + HALF_OVERLAP : fullDepth;
+  // The wood a tab stands on starts at the stock's bottom, or at the floor of the first side's half.
+  const floor = through === 'second' ? stock - cutDepth : stock;
+  const tabTop = -floor + cfg.tabHeight;
+  // The first half leaves the lower half of the stock whole, so only the last cut needs tabs.
+  const useTabs = cfg.tabs && cfg.tabHeight > 0 && cfg.tabWidth > 0 && cutsThrough && through !== 'first';
+  if (useTabs && cfg.tabHeight >= floor) warnings.push(half ? 'Tabs are as tall as the half of the stock side B cuts. Lower the tab height.' : 'Tabs are as tall as the stock. Lower the tab height.');
 
   // The largest offcut to mill away, mm; 0 when clearing is off.
   const clearUpTo = cfg.clearOffcuts ? Math.max(0, cfg.clearOffcutsUpTo) : 0;
   const tOut = toolById(cfg, cfg.outlineTool), tHole = toolById(cfg, cfg.holeTool), tPocket = toolById(cfg, cfg.pocketTool);
-  if (tOut.diameter > sheet.kerf + 0.01) {
+  if (cutsThrough && tOut.diameter > sheet.kerf + 0.01) {
     warnings.push(`Outline bit (${tOut.diameter} mm) is wider than the layout's gap (${sheet.kerf} mm) and would cut into parts. Re-pack.`);
   }
-  if (cfg.machine === 'gordix' && cutDepth > -FIRMWARE_Z_MIN) warnings.push(`Cut depth ${cutDepth.toFixed(1)} mm is past the ${-FIRMWARE_Z_MIN} mm the GORDIX accepts.`);
+  const deepest = Math.max(cutsThrough ? cutDepth : 0, pins.length ? fullDepth : 0);
+  if (cfg.machine === 'gordix' && deepest > -FIRMWARE_Z_MIN) warnings.push(`Cut depth ${deepest.toFixed(1)} mm is past the ${-FIRMWARE_Z_MIN} mm the GORDIX accepts.`);
   if (cfg.machine === 'gordix' && Math.max(0.5, cfg.safeZ) > FIRMWARE_Z_MAX) warnings.push(`Safe height is above the ${FIRMWARE_Z_MAX} mm the GORDIX accepts.`);
 
   const parts = sheet.shapes.map((s) => shapePart(s.regions, cfg, tOut.diameter / 2, tHole.diameter / 2));
@@ -561,6 +659,9 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings): CamJob {
     }
   }
 
+  // Pin holes come first: everything the other side cuts is lined up on them.
+  if (pins.length) ops.push({ kind: 'pin', tool: tHole, run: (w) => cutPins(w, pins, cfg, fullDepth) });
+
   // Pockets: concentric rings from the wall inward, cut inside-out so the last ring is the clean wall.
   let backPockets = 0, smallPockets = 0;
   const pocketRings: { depth: number; rings: Poly[][] }[] = [];
@@ -580,7 +681,7 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings): CamJob {
       pocketRings.push({ depth: pk.depth, rings: rings.reverse() });
     }
   }
-  if (backPockets) warnings.push(`${backPockets} back-face pocket${backPockets > 1 ? 's' : ''} left out (flip the part to cut).`);
+  if (backPockets && !through) warnings.push(`${backPockets} back-face pocket${backPockets > 1 ? 's' : ''} left out. Turn on Two-sided to cut ${backPockets > 1 ? 'them' : 'it'}.`);
   if (smallPockets) warnings.push(`${smallPockets} pocket${smallPockets > 1 ? 's' : ''} narrower than the ${tPocket.name}, left out.`);
   if (pocketRings.length) {
     ops.push({
@@ -599,7 +700,7 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings): CamJob {
   let smallHoles = 0;
   const holeJobs: { rings: Poly[]; clear: boolean }[] = [];
   const holeStep = Math.max(0.05, tHole.diameter * Math.min(0.9, Math.max(0.1, cfg.stepover)));
-  for (const regions of parts) for (const r of regions) for (const hole of r.holes) {
+  if (cutsThrough) for (const regions of parts) for (const r of regions) for (const hole of r.holes) {
     const ring = (k: number) => offsetRegions([{ outer: ccw(hole), holes: [] }], -(tHole.diameter / 2 + k * holeStep)).filter((p) => p.length >= 3 && area(p) > 0);
     const loops = ring(0);
     if (!loops.length) { smallHoles++; continue; }
@@ -633,7 +734,7 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings): CamJob {
   }
 
   // Outlines: the merged network (shared edges once), in the planner's order.
-  const net = cutNetwork(parts.map((rs) => rs.map((r) => ({ outer: r.outer, holes: [] }))), tOut.diameter, sheet.w, sheet.h, sheet.edgeMargin);
+  const net = cutNetwork(cutsThrough ? parts.map((rs) => rs.map((r) => ({ outer: r.outer, holes: [] }))) : [], tOut.diameter, sheet.w, sheet.h, sheet.edgeMargin);
 
   // Scrap: what is left of the sheet once the parts and the outline bit's paths are taken away
   // falls apart into pieces. A small piece would come loose on the last pass, so it is milled away
@@ -710,5 +811,6 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings): CamJob {
     if (out) warnings.push(`Cuts run outside the ${r.x * 2} × ${r.y * 2} mm the GORDIX reaches on table ${table.id}. Use the work area as the sheet and re-pack.`);
   }
 
-  return { files, warnings, stock, cutDepth, parts };
+  // A side with pockets only goes no deeper than they do.
+  return { files, warnings, stock, cutDepth: pocketRings.reduce((d, pk) => Math.max(d, pk.depth), deepest), parts };
 }

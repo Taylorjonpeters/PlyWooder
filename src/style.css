@@ -571,3 +571,44 @@ svg.wand .spark { fill: currentColor; stroke: none; }
 .whatsNewBox h3 { font-size: var(--fs-sm); margin: var(--sp-3) 0 var(--sp-1); }
 .whatsNewBox section:first-child h3 { margin-top: 0; }
 .whatsNewBox ul { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
+
+/* ---------------------------------------------------------------------------
+   Two-sided machining: the datum picker, its notice, and the Visualize caption
+   --------------------------------------------------------------------------- */
+.sideSeg { width: 150px; }
+.sideSeg[hidden] { display: none; }
+.datumPick { display: grid; grid-template-columns: 1fr auto 1fr; gap: var(--sp-2); align-items: center; }
+.datumPick small { display: block; margin-top: var(--sp-1); font-size: var(--fs-xs); color: var(--muted); text-align: center; }
+.miniSheet { position: relative; border: 1.5px solid var(--sheet-edge); border-radius: 3px; background: var(--sheet); }
+.miniSheet.back::after { content: ''; position: absolute; border: 0 dashed var(--sheet-edge); }
+.miniSheet.back.flip-x::after { left: 50%; top: 0; bottom: 0; border-left-width: 1.5px; }
+.miniSheet.back.flip-y::after { top: 50%; left: 0; right: 0; border-top-width: 1.5px; }
+.miniSheet .corner { position: absolute; width: 28px; height: 28px; padding: 0; border: 0; background: none; }
+.miniSheet button.corner { cursor: pointer; }
+.miniSheet .corner::before { content: ''; position: absolute; inset: 8px; border-radius: 50%; border: 1.5px solid var(--sheet-edge); background: var(--panel); }
+.miniSheet button.corner:hover::before { border-color: var(--accent); }
+.miniSheet .corner.on::before { inset: 6px; border-color: var(--cut); background: var(--cut); }
+.miniSheet .ll, .miniSheet .lr { bottom: -4px; }
+.miniSheet .ul, .miniSheet .ur { top: -4px; }
+.miniSheet .ll, .miniSheet .ul { left: -4px; }
+.miniSheet .lr, .miniSheet .ur { right: -4px; }
+.squareWarn { margin: var(--sp-2) 0 0; }
+.squareWarn ol { margin: var(--sp-2) 0; padding-left: 18px; }
+.squareWarn li + li { margin-top: var(--sp-1); }
+.warnActions { display: grid; gap: var(--sp-2); }
+#camSvg .datumDot { fill: var(--cut); stroke: var(--panel); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.player select { width: auto; flex: none; }
+.simCaption { flex: none; min-width: 150px; font-size: var(--fs-sm); color: var(--ink); }
+.simCaption[hidden], .player select[hidden] { display: none; }
+.squareWarn p { margin: var(--sp-1) 0 0; }
+#camSvg .mv.pin { stroke: var(--shared); }
+#camSvg .pinDot { fill: color-mix(in srgb, var(--shared) 35%, transparent); stroke: var(--shared); stroke-width: 1.5px; }
+.op.pin { background: var(--shared); }
+#camKeyPin[hidden] { display: none; }
+/* The flip icon stands on the timeline, over where the thumb is when the stock turns (thumb: 16px). */
+.scrubWrap { position: relative; flex: 1; display: flex; align-items: center; min-width: 0; }
+.player .flipMark { position: absolute; left: calc(8px + var(--at, 0) * (100% - 16px)); bottom: calc(50% + 9px); transform: translateX(-50%); width: 26px; height: 26px; border: 1px solid var(--field-line); background: var(--panel); color: var(--accent); }
+.player .flipMark:hover { border-color: var(--accent); }
+.player .flipMark[hidden] { display: none; }
+.flipMark .ico { width: 16px; height: 16px; }
+.flipMark.flipY .ico { transform: rotate(90deg); }

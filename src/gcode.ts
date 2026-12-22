@@ -1,4 +1,5 @@
-import { currentTable, tableReach, type CamFile, type CamSettings, type MachineId, type Move } from './cam';
+import { currentTable, tableReach, type CamFile, type CamSettings, type Corner, type MachineId, type Move, type SideInfo } from './cam';
+import { CORNER_NAME, FLIP_NAME, cornerPoint, zeroCorner } from './twoSided';
 
 /**
  * Writes a planned file (src/cam.ts) as G-code for one machine.
@@ -61,12 +62,41 @@ export type WriteContext = {
   count: number;
   stock: number;
   cutDepth: number;
+  /** The side of a two-sided job; absent for a one-sided one. */
+  side?: SideInfo;
 };
 
+/**
+ * Where X0 Y0 is, in sheet coordinates. A corner origin is the datum corner on a two-sided job, so
+ * both sides are zeroed on the same corner of the stock and its exact size doesn't matter.
+ */
+export const originPoint = (cfg: CamSettings, sheetW: number, sheetH: number, datum: Corner = 'll') =>
+  (cfg.origin === 'center' ? { x: sheetW / 2, y: sheetH / 2 } : cornerPoint(datum, sheetW, sheetH));
+
+/** The header lines that say which side this is and which way round the stock lies. */
+function sideLines(side: SideInfo | undefined): string[] {
+  if (!side) return [];
+  const at = (p: { x: number; y: number }) => `${n(p.x)}, ${n(p.y)}`;
+  if (side.side === 'table') {
+    return ['; TABLE: holes for the alignment pins. Run this first, on the bare table, with no stock on it.',
+      '; Do not zero X or Y again, or switch the machine off, until side B is done: the pins only line up from the same X0 Y0.'];
+  }
+  if (side.pins) {
+    return side.side === 'a'
+      ? [`; SIDE A of a two-sided job. It first drills the pin holes through the stock, ${side.pins.map(at).join(' and ')} mm from the sheet's lower-left corner.`,
+        '; Keep the X0 Y0 the table was drilled from. Leave the pins out until the stock is turned over.']
+      : [`; SIDE B of a two-sided job. Turn the stock over ${FLIP_NAME[side.flip]} and push the pins through it into the table.`,
+        '; Zero Z again, but keep X0 Y0 where it was for side A. The pins must sit below the top of the stock.'];
+  }
+  return side.side === 'a'
+    ? [`; SIDE A of a two-sided job. Datum: the stock's ${CORNER_NAME[side.datum]} corner. Mark it on the stock.`]
+    : [`; SIDE B of a two-sided job. Turn the stock over ${FLIP_NAME[side.flip]} first, then zero Z again.`,
+      `; The datum corner marked on side A is now ${CORNER_NAME[side.datum]}. Line that corner up, not the opposite one.`];
+}
+
 /** Sheet coordinates (lower-left origin) to machine coordinates, as every file for this sheet writes them. */
-function machineFrame(cfg: CamSettings, sheetW: number, sheetH: number) {
-  const ox = cfg.origin === 'center' ? sheetW / 2 : 0;
-  const oy = cfg.origin === 'center' ? sheetH / 2 : 0;
+function machineFrame(cfg: CamSettings, sheetW: number, sheetH: number, datum?: Corner) {
+  const { x: ox, y: oy } = originPoint(cfg, sheetW, sheetH, datum);
   const table = currentTable(cfg);
   const at = (mv: { x: number; y: number }) => ({ x: mv.x - ox, y: mv.y - oy });
   return { at, table };
@@ -76,7 +106,10 @@ export function writeGcode(file: CamFile, ctx: WriteContext): string {
   const { cfg } = ctx;
   const m = MACHINES[cfg.machine];
   const c = coord(m);
-  const { at, table } = machineFrame(cfg, ctx.sheetW, ctx.sheetH);
+  const { at, table } = machineFrame(cfg, ctx.sheetW, ctx.sheetH, zeroCorner(ctx.side));
+  const cornerName = ctx.side ? `${CORNER_NAME[zeroCorner(ctx.side)!]}${ctx.side.pins ? '' : ' (datum)'}` : 'lower-left';
+  const table0 = ctx.side?.side === 'table';
+  const top = table0 ? 'top of the bare table' : 'top of material';
   // An air cut raises the whole job. The GORDIX refuses any Z above +3, so there it stays at the
   // safe height instead: the bit traces every path in the air and never goes down.
   const air = file.kind === 'router' && cfg.airCut > 0;
@@ -89,19 +122,21 @@ export function writeGcode(file: CamFile, ctx: WriteContext): string {
   const rapidF = () => (m.rapidF === null ? '' : fWord(m.rapidF));
 
   line(`; PlyWooder: ${clean(ctx.title)}, file ${ctx.index} of ${ctx.count}`);
+  for (const s of sideLines(ctx.side)) line(s);
   if (file.kind === 'laser') {
     line('; Laser: mark part labels. Run this first, before any cutting.');
   } else {
     const t = file.tool!;
-    line(`; Bit: ${clean(t.name)}, ${n(t.diameter)} mm. Zero Z on the top of the material after loading it.`);
-    line(`; Operations: ${file.ops.join(', ')}. Stock ${n(ctx.stock)} mm, through cuts to Z-${n(ctx.cutDepth)}.`);
+    line(`; Bit: ${clean(t.name)}, ${n(t.diameter)} mm. Zero Z on the ${table0 ? 'bare table' : 'top of the material'} after loading it.`);
+    if (table0) line(`; Pin holes ${n(ctx.cutDepth)} mm deep.`);
+    else line(`; Operations: ${file.ops.join(', ')}. Stock ${n(ctx.stock)} mm, ${{ full: 'through cuts', none: ctx.side?.pins && ctx.side.side === 'a' ? 'pin holes' : 'pockets only, down', first: 'first half of the through cuts, down', second: 'second half of the through cuts, down' }[ctx.side?.through ?? 'full']} to Z-${n(ctx.cutDepth)}.`);
     line(`; Feed ${n(t.feed)} mm/min, plunge ${n(t.plungeFeed)} mm/min, up to ${n(t.depthPerPass)} mm per pass.`);
     if (lift > 0) line(`; AIR CUT: everything is raised ${n(lift)} mm. Nothing touches the material.`);
     if (flat) line(`; AIR CUT: Z stays at the ${n(Math.max(0.5, cfg.safeZ))} mm safe height. Nothing touches the material.`);
   }
   line(cfg.origin === 'center'
-    ? `; Origin: X0 Y0 = centre of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm sheet${file.kind === 'router' ? ', Z0 = top of material' : ''}${cfg.machine === 'gordix' ? `. GORDIX table ${table.id} (S ${n(table.S)} x W ${n(table.W)} mm)` : ''}`
-    : `; Origin: X0 Y0 = lower-left corner of the sheet${file.kind === 'router' ? ', Z0 = top of material' : ''}`);
+    ? `; Origin: X0 Y0 = centre of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm sheet${file.kind === 'router' ? `, Z0 = ${top}` : ''}${cfg.machine === 'gordix' ? `. GORDIX table ${table.id} (S ${n(table.S)} x W ${n(table.W)} mm)` : ''}`
+    : `; Origin: X0 Y0 = ${cornerName} corner of the sheet${file.kind === 'router' ? `, Z0 = ${top}` : ''}`);
   line('G21');
   line('G90');
 
@@ -168,7 +203,7 @@ function stockCorners(at: (p: { x: number; y: number }) => { x: number; y: numbe
 
 /**
  * Registration: lifts to safe height and moves the bit centre to the stock sheet's lower-left
- * corner on the machine (lowest X and Y), then stops there with the spindle and laser off, so the
+ * corner on the machine (lowest X and Y), or to the datum corner of a two-sided job, then stops there with the spindle and laser off, so the
  * stock's corner can be lined up under it. Null when the sheet has nothing to cut.
  */
 export function writeBoundsGcode(files: CamFile[], ctx: Omit<WriteContext, 'index' | 'count'>): string | null {
@@ -176,18 +211,20 @@ export function writeBoundsGcode(files: CamFile[], ctx: Omit<WriteContext, 'inde
   const m = MACHINES[cfg.machine];
   const c = coord(m);
   if (!hasCuts(files)) return null;
-  const { at, table } = machineFrame(cfg, ctx.sheetW, ctx.sheetH);
-  const corner = stockCorners(at, ctx.sheetW, ctx.sheetH)[0];
+  const { at, table } = machineFrame(cfg, ctx.sheetW, ctx.sheetH, zeroCorner(ctx.side));
+  const name = CORNER_NAME[ctx.side?.datum ?? 'll'];
+  const corner = at(cornerPoint(ctx.side?.datum ?? 'll', ctx.sheetW, ctx.sheetH));
   const z = Math.max(0.5, cfg.safeZ);
   const rapidF = m.rapidF === null ? '' : ` F${n(m.rapidF)}`;
   const out = [
-    `; PlyWooder: ${clean(ctx.title)}, lower-left registration`,
-    `; Moves the bit centre to the lower-left corner of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm stock sheet and stops there.`,
-    '; Line the stock\'s corner up under the bit. Nothing is cut: Z stays at safe height, spindle and laser off.',
+    `; PlyWooder: ${clean(ctx.title)}, ${name} registration`,
+    ...sideLines(ctx.side),
+    `; Moves the bit centre to the ${name} corner of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm stock sheet and stops there.`,
+    `; Line the stock's ${ctx.side ? 'datum ' : ''}corner up under the bit. Nothing is cut: Z stays at safe height, spindle and laser off.`,
     '; Zero X, Y and Z exactly as for the cutting files.',
     cfg.origin === 'center'
       ? `; Origin: X0 Y0 = centre of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm sheet, Z0 = top of material${cfg.machine === 'gordix' ? `. GORDIX table ${table.id} (S ${n(table.S)} x W ${n(table.W)} mm)` : ''}`
-      : '; Origin: X0 Y0 = lower-left corner of the sheet, Z0 = top of material',
+      : `; Origin: X0 Y0 = ${CORNER_NAME[zeroCorner(ctx.side) ?? 'll']} corner of the sheet, Z0 = top of material`,
     'G21',
     'G90',
     `G0 X0 Y0${rapidF}`,
@@ -253,7 +290,8 @@ const PEN_TICK = 100;
  * (lowest X), with a short stretch of the top and bottom edges, like a [ bracket, drawn with the
  * spindle and laser off. When the stock runs past what the GORDIX reaches, it draws instead every
  * stretch of the stock's edges inside the reach (stockEdgeReach), so the machine never drives off
- * its work area. Zero Z with the pen tip touching the surface: the pen goes down to Z-penDepth so
+ * its work area. A two-sided job gets the whole outline: it is the same on both sides, so once the
+ * stock is turned over, a gap between it and the line shows stock that isn't square. Zero Z with the pen tip touching the surface: the pen goes down to Z-penDepth so
  * it presses on the material, draws, and lifts to safe height between strokes. Null when the
  * sheet has nothing to cut, or no edge is in reach.
  */
@@ -262,28 +300,30 @@ export function writePenBoundsGcode(files: CamFile[], ctx: Omit<WriteContext, 'i
   const m = MACHINES[cfg.machine];
   const c = coord(m);
   if (!hasCuts(files)) return null;
-  const { at, table } = machineFrame(cfg, ctx.sheetW, ctx.sheetH);
-  const [ll, lr, , ul] = stockCorners(at, ctx.sheetW, ctx.sheetH);
+  const { at, table } = machineFrame(cfg, ctx.sheetW, ctx.sheetH, zeroCorner(ctx.side));
+  const [ll, lr, ur, ul] = stockCorners(at, ctx.sheetW, ctx.sheetH);
   const tick = Math.min(PEN_TICK, lr.x - ll.x);
   const reach = stockEdgeReach(cfg, ctx.sheetW, ctx.sheetH);
   // Top edge in to the top-left corner, down the left edge, then out along the bottom edge; or,
   // past the reach, each edge stretch it can get to as its own stroke.
-  const strokes = reach ? reach.edges : [[{ x: ul.x + tick, y: ul.y }, ul, ll, { x: ll.x + tick, y: ll.y }]];
+  const strokes = reach ? reach.edges : ctx.side ? [[ll, lr, ur, ul, ll]] : [[{ x: ul.x + tick, y: ul.y }, ul, ll, { x: ll.x + tick, y: ll.y }]];
   if (!strokes.length) return null;
   const z = Math.max(0.5, cfg.safeZ);
   const down = -Math.max(0, cfg.penDepth || 0);
   const rapidF = m.rapidF === null ? '' : ` F${n(m.rapidF)}`;
   const out = [
     `; PlyWooder: ${clean(ctx.title)}, pen-drawn stock edge`,
+    ...sideLines(ctx.side),
     reach
       ? `; Draws the edges of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm stock sheet that the GORDIX reaches, stopping ${n(PEN_REACH_MARGIN)} mm inside its work area, so the stock can be placed against them.`
+      : ctx.side ? `; Draws the whole outline of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm stock sheet. Place the stock inside it for side A, and check it against the same lines after the flip.`
       : `; Draws the left edge of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm stock sheet, with the first ${n(tick)} mm of its top and bottom edges, so the stock can be placed against it.`,
     '; Put a pen in the machine instead of the bit. Spindle and laser stay off.',
     '; Zero X and Y exactly as for the cutting files, and Z with the pen tip just touching the material.',
     `; The pen draws at Z${n(down)}, pressing ${n(-down)} mm into the surface: a spring-loaded holder gives it room.`,
     cfg.origin === 'center'
       ? `; Origin: X0 Y0 = centre of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm sheet, Z0 = pen tip on the material${cfg.machine === 'gordix' ? `. GORDIX table ${table.id} (S ${n(table.S)} x W ${n(table.W)} mm)` : ''}`
-      : '; Origin: X0 Y0 = lower-left corner of the sheet, Z0 = pen tip on the material',
+      : `; Origin: X0 Y0 = ${CORNER_NAME[zeroCorner(ctx.side) ?? 'll']} corner of the sheet, Z0 = pen tip on the material`,
     'G21',
     'G90',
     `G0 X0 Y0${rapidF}`,

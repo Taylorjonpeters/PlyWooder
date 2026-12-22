@@ -1,8 +1,10 @@
 import {
-  planSheet, gordixFit, currentTable, stockKey, stockSupport, leavesSupport, DEFAULT_TOOLS, MACHINE_LABELS,
-  type CamJob, type CamSettings, type CamSheet, type Move, type OpKind, type Tool,
+  gordixFit, currentTable, stockKey, stockSupport, leavesSupport, DEFAULT_TOOLS, MACHINE_LABELS,
+  type CamJob, type CamSettings, type CamSheet, type Corner, type Move, type OpKind, type Tool,
 } from './cam';
-import { writeGcode, writeBoundsGcode, writePenBoundsGcode, stockEdgeReach, estimateSeconds, cutLength, MACHINES } from './gcode';
+import { writeGcode, writeBoundsGcode, writePenBoundsGcode, stockEdgeReach, estimateSeconds, cutLength, originPoint, MACHINES } from './gcode';
+import { CORNERS, CORNER_NAME, FLIP_NAME, cornerPoint, flipCorner, pinLength, planSides, zeroCorner, type SideJob } from './twoSided';
+import { alignSquareHeight, alignSquareStl } from './alignSquare';
 import { tip } from './tip';
 import { BitLibraryModal } from './bitLibraryView';
 import { icon, setPlayState } from './icons';
@@ -33,7 +35,7 @@ export type CamHost = {
   downloadMany: (files: { name: string; text: string }[]) => void;
 };
 
-const OP_NAME: Record<OpKind, string> = { label: 'Labels', pocket: 'Pockets', hole: 'Holes', outline: 'Outlines' };
+const OP_NAME: Record<OpKind, string> = { label: 'Labels', pin: 'Pin holes', pocket: 'Pockets', hole: 'Holes', outline: 'Outlines' };
 const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const fmtTime = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.round(s % 60);
@@ -55,6 +57,11 @@ const num = (v: number) => String(Math.round(v * 1000) / 1000);
 export class CamWorkspace {
   private index = 0;
   private job: CamJob | null = null;
+  /** The planned sheet: one job, or side A and side B. `job` and `cur` are the side on screen. */
+  private sides: SideJob[] = [];
+  private sideIndex = 0;
+  /** The sheet on screen as this side sees it: turned over and named for side B. */
+  private cur: CamSheetRef | null = null;
   /** Every move of every file in run order, with the file it belongs to and the time it ends. */
   private timeline: { m: Move; file: number; t: number }[] = [];
   private step = 0;
@@ -91,6 +98,10 @@ export class CamWorkspace {
       this.pick(Math.max(0, Math.min(n - 1, to)), true);
     });
     this.$('camDownloadAll').addEventListener('click', () => this.downloadAll());
+    this.$('camSide').addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-side]');
+      if (b) { this.pause(); this.sideIndex = Number(b.dataset.side); this.showSide(); }
+    });
     this.$('camPlay').addEventListener('click', () => this.togglePlay());
     this.$('camScrub').addEventListener('input', (e) => { this.pause(); this.setStep(Number((e.target as HTMLInputElement).value)); });
     this.bindSettings();
@@ -108,7 +119,7 @@ export class CamWorkspace {
     this.$('camEmpty').hidden = !!sheets.length;
     this.$('camBody').hidden = !sheets.length;
     this.renderSettings();
-    if (!sheets.length) { this.job = null; return; }
+    if (!sheets.length) { this.job = null; this.cur = null; this.sides = []; return; }
     if (this.index >= sheets.length) this.index = 0;
     this.renderSheetStrip(sheets);
     this.plan();
@@ -164,12 +175,39 @@ export class CamWorkspace {
     this.planTimer = window.setTimeout(() => this.plan(), 150);
   }
 
+  /** The sheet the picker is on. */
+  get sheetIndex() { return this.index; }
+
+  /** `ref` as one of its sides sees it. One-sided jobs keep their names. */
+  private sideRef(ref: CamSheetRef, s: SideJob): CamSheetRef {
+    if (!s.info) return ref;
+    const S = s.info.side.toUpperCase();
+    return { ...ref, sheet: s.sheet, label: `${ref.label} · side ${S}`, fileBase: `${ref.fileBase}_side${S}` };
+  }
+
   private plan() {
     const ref = this.host.sheets()[this.index];
     if (!ref) return;
+    this.sides = planSides(ref.sheet, this.host.settings());
+    this.showSide(ref);
+  }
+
+  /** Put the chosen side's files and toolpaths on screen. */
+  private showSide(sheetRef = this.host.sheets()[this.index]) {
+    if (!sheetRef || !this.sides.length) return;
     const cfg = this.host.settings();
-    this.job = planSheet(ref.sheet, cfg);
-    const centre = cfg.origin === 'center' ? { x: ref.sheet.w / 2, y: ref.sheet.h / 2 } : { x: 0, y: 0 };
+    this.sideIndex = Math.min(this.sideIndex, this.sides.length - 1);
+    const side = this.sides[this.sideIndex];
+    const ref = this.cur = this.sideRef(sheetRef, side);
+    this.job = side.job;
+    const seg = this.$('camSide');
+    seg.hidden = !side.info;
+    for (const b of seg.querySelectorAll<HTMLElement>('[data-side]')) {
+      const on = Number(b.dataset.side) === this.sideIndex;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+    const centre = originPoint(cfg, ref.sheet.w, ref.sheet.h, zeroCorner(side.info));
     this.timeline = [];
     let t = 0;
     this.job.files.forEach((f, fi) => {
@@ -184,6 +222,7 @@ export class CamWorkspace {
       t += (Math.hypot(centre.x - prev.x, centre.y - prev.y) / MACHINES[cfg.machine].rapidSpeed) * 60;
     });
     this.total = t;
+    this.renderPinHint();
     this.renderFiles(ref, cfg);
     this.renderPreview(ref, cfg);
     const scrub = this.$('camScrub') as HTMLInputElement;
@@ -191,31 +230,47 @@ export class CamWorkspace {
     this.setStep(this.timeline.length);
   }
 
-  private fileName(ref: CamSheetRef, i: number, air = false) {
-    const f = this.job!.files[i];
+  private fileName(ref: CamSheetRef, i: number, air = false, job = this.job!) {
+    const f = job.files[i];
     const what = f.kind === 'laser' ? 'laser-labels' : `${num(f.tool!.diameter)}mm-bit`;
-    const n = this.job!.files.length;
+    const n = job.files.length;
     return `${ref.fileBase}${n > 1 ? `_${i + 1}-of-${n}` : ''}_${what}${air ? '_aircut' : ''}.gcode`;
   }
 
+  /** The file that drills the table for the pins, when side A of this sheet has one. */
+  private tableFile(sheetRef: CamSheetRef, s: SideJob) {
+    if (!s.table) return null;
+    const cfg = { ...this.host.settings(), airCut: 0 };
+    const { file, info } = s.table;
+    return {
+      name: `${sheetRef.fileBase}_table-pins_${num(file.tool!.diameter)}mm-bit.gcode`,
+      text: writeGcode(file, {
+        cfg, sheetW: s.sheet.w, sheetH: s.sheet.h, title: `${sheetRef.label} · table`, index: 1, count: 1,
+        stock: s.job.stock, cutDepth: cfg.pinDepth, side: info,
+      }),
+    };
+  }
+
   /** One file's G-code; `air` raises it by the air cut height for a dry run. */
-  private text(ref: CamSheetRef, i: number, air = false) {
+  private text(ref: CamSheetRef, i: number, air = false, side = this.sides[this.sideIndex]) {
     const saved = this.host.settings();
     const cfg = { ...saved, airCut: air ? Math.max(1, saved.airLift) : 0 };
-    return writeGcode(this.job!.files[i], {
-      cfg, sheetW: ref.sheet.w, sheetH: ref.sheet.h, title: ref.label, index: i + 1, count: this.job!.files.length,
-      stock: this.job!.stock, cutDepth: this.job!.cutDepth,
+    const { job, info } = side;
+    return writeGcode(job.files[i], {
+      cfg, sheetW: ref.sheet.w, sheetH: ref.sheet.h, title: ref.label, index: i + 1, count: job.files.length,
+      stock: job.stock, cutDepth: job.cutDepth, side: info,
     });
   }
 
   private renderFiles(ref: CamSheetRef, cfg: CamSettings) {
     const job = this.job!;
-    const centre = cfg.origin === 'center' ? { x: ref.sheet.w / 2, y: ref.sheet.h / 2 } : { x: 0, y: 0 };
+    const info = this.sides[this.sideIndex].info;
+    const centre = originPoint(cfg, ref.sheet.w, ref.sheet.h, zeroCorner(info));
     const times = job.files.map((f) => estimateSeconds(f.moves, cfg.machine, centre));
     const total = times.reduce((a, b) => a + b, 0);
     this.$('camSummary').innerHTML = job.files.length
       ? `<b>${job.files.length}</b> file${job.files.length > 1 ? 's' : ''} · est. run time <b>${fmtRun(total)}</b> · cut to Z−${this.depth(job.cutDepth)}`
-      : 'Nothing to cut on this sheet.';
+      : info ? `Nothing to cut on side ${info.side.toUpperCase()}.` : 'Nothing to cut on this sheet.';
     // The piece to put on the machine: the sheet size and the thickness the depths use.
     const stock = this.$('camStock');
     stock.hidden = false;
@@ -225,7 +280,13 @@ export class CamWorkspace {
     warn.hidden = !job.warnings.length;
     warn.innerHTML = job.warnings.map(esc).join('<br>');
     const host = this.$('camFiles');
-    host.innerHTML = job.files.map((f, i) => {
+    const table = this.sides[this.sideIndex].table;
+    const first = table ? `<div class="camFile">
+        <span class="n">T</span>
+        <div><b>Table: pin holes</b><small class="ops"><span><i class="op pin"></i>${esc(table.file.tool!.name)} · ${num(table.file.tool!.diameter)} mm</span></small><small>Run first, on the bare table</small></div>
+        <button class="ghost" data-table-dl ${this.host.stale() ? 'disabled' : ''}>Download</button>
+      </div>` : '';
+    host.innerHTML = first + job.files.map((f, i) => {
       const what = f.kind === 'laser' ? 'Laser module' : `${esc(f.tool!.name)} · ${num(f.tool!.diameter)} mm`;
       return `<div class="camFile">
         <span class="n">${i + 1}</span>
@@ -234,20 +295,27 @@ export class CamWorkspace {
       </div>`;
     }).join('');
     const stale = this.host.stale();
+    host.querySelector('[data-table-dl]')?.addEventListener('click', () => {
+      const sheetRef = this.host.sheets()[this.index];
+      const f = sheetRef && this.tableFile(sheetRef, this.sides[this.sideIndex]);
+      if (f) this.host.download(f.name, f.text); // the machine stands on the table here, so there's no stock to run off
+    });
     for (const b of host.querySelectorAll<HTMLButtonElement>('[data-dl]')) {
       b.disabled = stale;
       b.addEventListener('click', () => {
         const i = Number(b.dataset.dl);
-        this.checkSupport(ref, [i], () => this.host.download(this.fileName(ref, i), this.text(ref, i)));
+        this.checkSupport(ref, [job.files[i].moves], () => this.host.download(this.fileName(ref, i), this.text(ref, i)));
       });
     }
-    (this.$('camDownloadAll') as HTMLButtonElement).disabled = !job.files.length || stale;
+    (this.$('camDownloadAll') as HTMLButtonElement).disabled = !this.sides.some((s) => s.job.files.length) || stale;
     const bounds = document.getElementById('camBounds') as HTMLButtonElement | null;
     if (bounds) bounds.disabled = this.boundsBlocked();
     const air = document.getElementById('camAirDl') as HTMLButtonElement | null;
     if (air) air.disabled = this.boundsBlocked();
     const pen = document.getElementById('camPenBounds') as HTMLButtonElement | null;
     if (pen) pen.disabled = this.boundsBlocked();
+    const outline = document.getElementById('camPenOutline') as HTMLButtonElement | null;
+    if (outline) outline.disabled = this.boundsBlocked();
   }
 
   /**
@@ -264,15 +332,19 @@ export class CamWorkspace {
       + (r.edges.length ? 'The pen draws only the edges in reach.' : "The pen can't reach any edge.") + '</div>';
   }
 
-  /** The bounds file needs a planned, up-to-date job with something to cut. */
+  /** The dry run files need a planned, up-to-date job with something to cut on either side. */
   private boundsBlocked() {
-    return !this.job?.files.length || this.host.stale();
+    return !this.sides.some((s) => s.job.files.length) || this.host.stale();
   }
 
+  /** Every router and laser file of the sheet: both sides' when it is cut from two. */
+  private allFiles() { return this.sides.flatMap((s) => s.job.files); }
+
   private downloadBounds() {
-    const ref = this.host.sheets()[this.index];
+    const ref = this.cur;
     if (!ref || !this.job || this.boundsBlocked()) return;
-    const text = writeBoundsGcode(this.job.files, {
+    const text = writeBoundsGcode(this.allFiles(), {
+      side: this.sides[this.sideIndex].info,
       cfg: { ...this.host.settings(), airCut: 0 }, sheetW: ref.sheet.w, sheetH: ref.sheet.h, title: ref.label,
       stock: this.job.stock, cutDepth: this.job.cutDepth,
     });
@@ -282,9 +354,10 @@ export class CamWorkspace {
 
   /** Pen plotter file that draws the rectangle the cuts reach on the material. */
   private downloadPenBounds() {
-    const ref = this.host.sheets()[this.index];
+    const ref = this.cur;
     if (!ref || !this.job || this.boundsBlocked()) return;
-    const text = writePenBoundsGcode(this.job.files, {
+    const text = writePenBoundsGcode(this.allFiles(), {
+      side: this.sides[this.sideIndex].info,
       cfg: { ...this.host.settings(), airCut: 0 }, sheetW: ref.sheet.w, sheetH: ref.sheet.h, title: ref.label,
       stock: this.job.stock, cutDepth: this.job.cutDepth,
     });
@@ -297,29 +370,37 @@ export class CamWorkspace {
    * files are left out: the laser would still mark the material.
    */
   private downloadAir() {
-    const ref = this.host.sheets()[this.index];
-    if (!ref || !this.job || this.boundsBlocked()) return;
-    const router = this.job.files.map((f, i) => (f.kind === 'router' ? i : -1)).filter((i) => i >= 0);
-    this.checkSupport(ref, router, () =>
-      this.host.downloadMany(router.map((i) => ({ name: this.fileName(ref, i, true), text: this.text(ref, i, true) }))));
+    if (this.boundsBlocked()) return;
+    this.saveSides(true);
+  }
+
+  /** Save this sheet's files, both sides' when there are two; `air` for the dry run versions. */
+  private saveSides(air: boolean) {
+    const sheetRef = this.host.sheets()[this.index];
+    if (!sheetRef) return;
+    const all = this.sides.flatMap((s) => {
+      const ref = this.sideRef(sheetRef, s);
+      return s.job.files.flatMap((f, i) => (air && f.kind !== 'router' ? [] : [{ ref, s, i, moves: f.moves }]));
+    });
+    this.checkSupport(sheetRef, all.map((f) => f.moves), () =>
+      this.host.downloadMany([
+        ...(air ? [] : this.sides.flatMap((s) => this.tableFile(sheetRef, s) ?? [])),
+        ...all.map(({ ref, s, i }) => ({ name: this.fileName(ref, i, air, s.job), text: this.text(ref, i, air, s) })),
+      ]));
   }
 
   private downloadAll() {
-    const ref = this.host.sheets()[this.index];
-    if (!ref || !this.job) return;
-    // Browsers drop rapid back-to-back downloads, so space them out.
-    this.checkSupport(ref, this.job.files.map((_, i) => i), () =>
-      this.host.downloadMany(this.job!.files.map((_, i) => ({ name: this.fileName(ref, i), text: this.text(ref, i) }))));
+    this.saveSides(false);
   }
 
   /**
-   * On the GORDIX, warn before a download whose moves (`files`, or `'edge'` for the dry run files
+   * On the GORDIX, warn before a download whose moves (one list per file, or `'edge'` for the dry run files
    * that go to the stock's edge) leave what the stock alone can carry the machine over. The user
    * can add scrap around the stock and download anyway, or go back to the Layout step's margins.
    */
-  private checkSupport(ref: CamSheetRef, files: number[] | 'edge', go: () => void) {
+  private checkSupport(ref: CamSheetRef, files: Move[][] | 'edge', go: () => void) {
     const s = stockSupport(ref.sheet, this.host.settings());
-    const crosses = s && (files === 'edge' || files.some((i) => leavesSupport(this.job!.files[i].moves, ref.sheet, s)));
+    const crosses = s && (files === 'edge' || files.some((m) => leavesSupport(m, ref.sheet, s)));
     if (!s || !crosses) { go(); return; }
     const root = document.createElement('div');
     root.className = 'modal';
@@ -371,13 +452,22 @@ export class CamWorkspace {
       const r = gordixFit(currentTable(cfg));
       parts.push(`<rect class="reach" x="${(w / 2 - r.x).toFixed(1)}" y="${(h / 2 - r.y).toFixed(1)}" width="${r.x * 2}" height="${r.y * 2}"><title>GORDIX work area</title></rect>`);
     }
-    const ox = cfg.origin === 'center' ? w / 2 : 0, oy = cfg.origin === 'center' ? h / 2 : 0;
+    const info = this.sides[this.sideIndex].info;
+    this.$('camKeyPin').hidden = !info?.pins;
+    const { x: ox, y: oy } = originPoint(cfg, w, h, zeroCorner(info));
     parts.push(`<g class="origin"><line x1="${ox - pad}" y1="${y(oy)}" x2="${ox + pad}" y2="${y(oy)}"/><line x1="${ox}" y1="${y(oy - pad)}" x2="${ox}" y2="${y(oy + pad)}"/></g>`);
     const path = (p: { x: number; y: number }[]) => 'M' + p.map((q) => `${q.x.toFixed(1)},${y(q.y)}`).join('L') + 'Z';
     parts.push(`<path class="camPart" d="${this.job!.parts.flat().map((r) => [r.outer, ...r.holes].map(path).join('')).join('')}"/>`);
     // Every move, faint, as the plan; the played part is drawn over it.
     const { plan } = this.segments(this.timeline.length);
     parts.push(`<g class="plan">${plan}</g><g id="camDone"></g>`);
+    if (info) {
+      const c = cornerPoint(info.datum, w, h), r = pad * 0.45;
+      for (const p of info.pins ?? []) {
+        parts.push(`<circle class="pinDot" cx="${p.x.toFixed(1)}" cy="${y(p.y)}" r="${Math.max(cfg.pinDiameter / 2, pad * 0.2).toFixed(1)}"><title>Alignment pin</title></circle>`);
+      }
+      parts.push(`<circle class="datumDot" cx="${c.x}" cy="${y(c.y)}" r="${r.toFixed(1)}"><title>Datum corner</title></circle>`);
+    }
     parts.push(`<circle id="camTool" class="tool" r="3" cx="0" cy="0"/>`);
     // Drawn as the sheet sits on the machine: X runs right, Y up, and the GORDIX faces north (up).
     const o = pad * 0.5;
@@ -392,7 +482,7 @@ export class CamWorkspace {
 
   /** SVG paths for moves [0, n): cutting moves by operation, tabs, and rapids. */
   private segments(n: number) {
-    const h = this.host.sheets()[this.index]?.sheet.h ?? 0;
+    const h = this.cur?.sheet.h ?? 0;
     const buckets = new Map<string, string[]>();
     const add = (cls: string, s: string) => { let b = buckets.get(cls); if (!b) buckets.set(cls, (b = [])); b.push(s); };
     let prev: Move | null = null;
@@ -417,7 +507,7 @@ export class CamWorkspace {
     const full = this.step >= this.timeline.length;
     this.$('camSvg').classList.toggle('playing', !full);
     done.innerHTML = full ? '' : this.segments(this.step).plan;
-    const ref = this.host.sheets()[this.index];
+    const ref = this.cur;
     const tool = document.getElementById('camTool');
     const cur = this.timeline[Math.max(0, this.step - 1)];
     const total = this.total;
@@ -504,7 +594,7 @@ export class CamWorkspace {
         <p class="hint jobSummary"><b>${gordix ? `GORDIX · Table ${table.id}` : MACHINE_LABELS.grbl}</b>${sheet0 ? ` · ${this.len(sheet0.w, false)} × ${this.len(sheet0.h)} sheet` : ''}</p>
         <label>Origin (X0 Y0)<select data-k="origin">
           <option value="center" ${c.origin === 'center' ? 'selected' : ''}>Centre of the sheet</option>
-          <option value="corner" ${c.origin === 'corner' ? 'selected' : ''}>Lower-left corner</option>
+          <option value="corner" ${c.origin === 'corner' ? 'selected' : ''}>${c.twoSided ? 'Datum corner' : 'Lower-left corner'}</option>
         </select></label>
         ${gordix ? '' : numIn('rpm', 'Spindle RPM', 0, '100', '0 leaves the spindle command out.')}
       </section>
@@ -545,6 +635,8 @@ export class CamWorkspace {
         ${c.labels ? `<div class="pair">${numIn('labelHeight', 'Text height (mm)', 3)}${numIn('laserFeed', 'Laser feed (mm/min)', 1)}</div>${gordix ? '' : numIn('laserPower', 'Laser power (%)', 0, '1')}` : ''}
       </section>
 
+      ${this.twoSidedSection(c, sheet0?.w ?? 2, sheet0?.h ?? 1)}
+
       <section>
         <h2>Fit</h2>
         ${stocks.map((t) => `<label>Measured ${num(t)} mm stock<input type="number" data-stock="${stockKey(t)}" value="${c.stockActual[stockKey(t)] ?? ''}" placeholder="${num(t)}" min="0.5" step="any"/></label>`).join('')}
@@ -577,12 +669,102 @@ export class CamWorkspace {
           <button class="ghost" id="camAirDl" type="button" data-tip-art="air" data-tip="${gordix
             ? `Downloads this sheet's cutting files with the bit kept at the ${num(Math.max(0.5, c.safeZ))} mm safe height, so the whole job runs in the air and nothing touches the material. Laser label files are left out.`
             : `Downloads this sheet's cutting files raised ${num(Math.max(1, c.airLift))} mm, so the whole job runs in the air and nothing touches the material. Laser label files are left out.`}" ${this.boundsBlocked() ? 'disabled' : ''}>Air cut G-code</button>
-          <button class="ghost" id="camBounds" type="button" data-tip-art="bounds" data-tip="Downloads one file that moves the bit to the stock sheet's lower-left corner at safe height and stops there, with nothing switched on, so you can line the stock's corner up under it." ${this.boundsBlocked() ? 'disabled' : ''}>Bounds G-code</button>
+          <button class="ghost" id="camBounds" type="button" data-tip-art="bounds" data-tip="Downloads one file that moves the bit to the ${c.twoSided ? "stock's datum corner, for the side on screen," : "stock sheet's lower-left corner"} at safe height and stops there, with nothing switched on, so you can line the stock's corner up under it." ${this.boundsBlocked() ? 'disabled' : ''}>Bounds G-code</button>
         </div>
-        <button class="ghost" id="camPenBounds" type="button" data-tip-art="penBounds" data-tip="Downloads a pen plotter file that draws the stock sheet's left edge, with 10 cm of its top and bottom edges, so you can place the stock against it. Edges past the GORDIX's reach are left out. Put a pen in the machine and zero Z with its tip touching the surface; it draws ${num(c.penDepth)} mm below that. Nothing is cut." ${this.boundsBlocked() ? 'disabled' : ''}>Draw stock edge with pen</button>
+        <button class="ghost" id="camPenBounds" type="button" data-tip-art="penBounds" data-tip="Downloads a pen plotter file that draws ${c.twoSided ? "the stock sheet's whole outline. Draw it once under the stock before side A; the same lines check the stock after the flip." : "the stock sheet's left edge, with 10 cm of its top and bottom edges, so you can place the stock against it."} Edges past the GORDIX's reach are left out. Put a pen in the machine and zero Z with its tip touching the surface; it draws ${num(c.penDepth)} mm below that. Nothing is cut." ${this.boundsBlocked() ? 'disabled' : ''}>Draw stock edge with pen</button>
         ${gordix ? '' : numIn('airLift', 'Air cut height (mm)', 1)}
         ${numIn('penDepth', 'Pen depth below Z0 (mm)', 0, 'any', 'How far the pen file pushes the pen below Z0 so it presses on the material. Raise it if the line is faint or missing; a spring-loaded pen holder takes up the extra.')}
       </section>`;
+  }
+
+  /** How to use the pins, with the length to buy or cut them to. */
+  private pinSteps(c: CamSettings) {
+    const stock = this.job?.stock ?? 18;
+    const { max, shop } = pinLength(stock, c);
+    return `<b>Pins line up the flip, so the stock doesn't have to be square.</b>
+      <ol>
+        <li>Run the table file on the bare table.</li>
+        <li>Lay the stock over the holes, fix it down and run side A. It drills the same holes through the stock.</li>
+        <li>Turn the stock over, push the pins through it into the table, zero Z and run side B.</li>
+      </ol>
+      <p>Pins: <b>${num(c.pinDiameter)} × ${shop ? `${shop} mm` : `${max} mm, cut to length`}</b>. Longer than ${max} mm and they reach the top of ${num(stock)} mm stock, in the machine's way.</p>
+      <p><b>Don't zero X or Y again until side B is done.</b>${c.machine === 'gordix' ? ' Leave the GORDIX switched on too: it loses its position when the power goes off.' : ''}</p>`;
+  }
+
+  /** The pin notice depends on the planned stock thickness, so refresh it without redrawing the panel. */
+  private renderPinHint() {
+    const el = document.getElementById('camPinSteps');
+    if (el) el.innerHTML = this.pinSteps(this.host.settings());
+  }
+
+  /** Two-sided machining: the datum corner, the flip, and what keeps the two sides lined up. */
+  private twoSidedSection(c: CamSettings, w: number, h: number) {
+    const on = c.twoSided;
+    const head = `<h2>Two-sided ${tip('Cuts both faces of the sheet: side A, turn it over, then side B. Pockets on the back of a part are cut on side B.')}</h2>
+      <label class="check"><input type="checkbox" data-k="twoSided" ${on ? 'checked' : ''}/> Machine both sides</label>`;
+    if (!on) return `<section>${head}</section>`;
+    const landed = flipCorner(c.datum, c.flip);
+    const through = (v: CamSettings['throughSide'], label: string) => `<option value="${v}" ${v === c.throughSide ? 'selected' : ''}>${label}</option>`;
+    // Both little sheets keep the real sheet's shape, within reason for a sidebar.
+    const ratio = Math.min(2.2, Math.max(0.6, w / h)).toFixed(3);
+    const corner = (k: Corner) => `<button type="button" class="corner ${k} ${k === c.datum ? 'on' : ''}" data-datum="${k}" aria-pressed="${k === c.datum}" aria-label="${CORNER_NAME[k]} corner"></button>`;
+    return `<section>${head}
+      <span class="fieldLabel">Datum corner ${tip('One corner of the stock that both sides are lined up on. Mark it on the wood: it is the same corner after the flip, in a new place on the machine.')}</span>
+      <div class="datumPick">
+        <div><div class="miniSheet" style="aspect-ratio:${ratio}" role="group" aria-label="Datum corner on side A">${CORNERS.map(corner).join('')}</div><small>Side A: pick a corner</small></div>
+        <svg class="ico" aria-hidden="true"><use href="#i-arrow" /></svg>
+        <div><div class="miniSheet back flip-${c.flip}" style="aspect-ratio:${ratio}" role="img" aria-label="On side B the datum is ${CORNER_NAME[landed]}"><i class="corner on ${landed}"></i></div><small>Side B: ${CORNER_NAME[landed]}</small></div>
+      </div>
+      <span class="fieldLabel">Flip</span>
+      <div class="seg" role="group" aria-label="Flip">
+        ${(['x', 'y'] as const).map((f) => `<button type="button" data-flip="${f}" class="${f === c.flip ? 'on' : ''}" aria-pressed="${f === c.flip}">${FLIP_NAME[f][0].toUpperCase()}${FLIP_NAME[f].slice(1)}</button>`).join('')}
+      </div>
+      <label><span>Cut parts out on ${tip('Side B, last keeps the stock whole and stiff until the end. Side A, first leaves the parts held by tabs through the flip. Half from each side gives cleaner edges and suits thick stock; tabs are left on side B.')}</span><select data-k="throughSide">
+        ${through('b', 'Side B, last')}${through('a', 'Side A, first')}${through('both', 'Half from each side')}
+      </select></label>
+      <label class="check"><input type="checkbox" data-k="pins" ${c.pins ? 'checked' : ''}/> Alignment pins ${tip('Two pins through the stock into the table line it up after the flip, whatever the state of its edges. A table file drills their holes in the table, and side A drills the same holes through the stock.')}</label>
+      ${c.pins ? `<div class="pair">
+          <label><span>Pin diameter (mm)</span><input type="number" data-k="pinDiameter" value="${c.pinDiameter}" min="1" step="any"/></label>
+          <label><span>Depth in table (mm)</span><input type="number" data-k="pinDepth" value="${c.pinDepth}" min="2" step="any"/></label>
+        </div>
+        <label><span>Extra hole width (mm) ${tip('How much wider than the pin its holes are cut. Raise it if the pins are too tight, lower it if the stock can shift.')}</span><input type="number" data-k="pinClearance" value="${c.pinClearance}" min="0" step="0.05"/></label>
+        <label><span>Position ${tip('Automatic puts the pins as far apart as the waste on this sheet allows. Set by hand to use the same holes in the table for every sheet of this size.')}</span><select data-k="pinPlace">
+          <option value="auto" ${c.pinPlace === 'auto' ? 'selected' : ''}>Automatic</option><option value="set" ${c.pinPlace === 'set' ? 'selected' : ''}>Set by hand</option>
+        </select></label>
+        ${c.pinPlace === 'set' ? `<div class="pair">
+          <label><span>In from ${c.flip === 'x' ? 'left and right' : 'top and bottom'} (mm)</span><input type="number" data-k="pinInset" value="${num(c.pinInset)}" min="0" step="any"/></label>
+          <label><span>${c.flip === 'x' ? 'Up from the bottom' : 'Across from the left'} (mm)</span><input type="number" data-k="pinOffset" value="${num(c.pinOffset)}" min="0" step="any"/></label>
+        </div>` : ''}
+        <div class="notice info squareWarn" id="camPinSteps">${this.pinSteps(c)}</div>` : `<div class="warn squareWarn">
+        <b>Check that the stock is square.</b> Side B is only as accurate as the stock's corners. Measure both diagonals: they should match.
+        <ol>
+          <li><b>Draw the stock's outline.</b> Before side A, draw it with the pen on the surface under the stock. After the flip, set the datum corner back on the lines. A gap anywhere else shows how far out of square the stock is.</li>
+          <li><b>Screw down corner squares.</b> Print two: one at the datum corner, one where it lands after the flip.</li>
+        </ol>
+        <div class="warnActions">
+          <button class="ghost" id="camPenOutline" type="button" ${this.boundsBlocked() ? 'disabled' : ''}>Draw stock edge with pen</button>
+          <button class="ghost" id="camSquare" type="button" data-tip="A 100 × 100 mm L with two countersunk screw holes in each arm, to 3D print. It is made just lower than this stock, so the machine clears it.">Download alignment square (.stl)</button>
+        </div>
+      </div>`}
+    </section>`;
+  }
+
+  /** Start hand-set pins from where the automatic ones are, when they sit as a mirrored pair. */
+  private seedPins(c: CamSettings) {
+    const pins = this.sides[0]?.info?.pins, sheet = this.sides[0]?.sheet;
+    if (!pins || !sheet) return;
+    const [u, v] = c.flip === 'x' ? ['x', 'y'] as const : ['y', 'x'] as const;
+    const U = c.flip === 'x' ? sheet.w : sheet.h;
+    if (Math.abs(pins[0][v] - pins[1][v]) > 0.01) return;
+    c.pinInset = Math.round(Math.min(pins[0][u], U - pins[0][u]));
+    c.pinOffset = Math.round(pins[0][v]);
+  }
+
+  /** The printable corner square, sized to sit just below this sheet's stock. */
+  private downloadSquare() {
+    const ref = this.cur ?? this.host.sheets()[0];
+    const height = alignSquareHeight(this.job?.stock ?? ref?.sheet.thickness ?? 18);
+    this.host.download(`alignment-square_100x100x${num(height)}mm.stl`, alignSquareStl(height));
   }
 
   /** One delegated listener set for the settings panel, which is re-rendered often. */
@@ -623,6 +805,7 @@ export class CamWorkspace {
         changed(true); // bit names and sizes appear in the operation pickers
       } else if (el.dataset.k && (el instanceof HTMLSelectElement || el.type === 'checkbox')) {
         c[el.dataset.k] = el instanceof HTMLSelectElement ? (el.dataset.num ? Number(el.value) : el.value) : el.checked;
+        if (el.dataset.k === 'pinPlace' && el.value === 'set') this.seedPins(this.host.settings());
         if (el.dataset.k === 'machine') c.origin = el.value === 'gordix' ? 'center' : 'corner';
         changed(true);
       }
@@ -635,7 +818,17 @@ export class CamWorkspace {
         this.host.showLayout();
       } else if (el.id === 'camBounds') {
         this.downloadBounds();
-      } else if (el.id === 'camPenBounds') {
+      } else if (el.dataset.datum) {
+        c.datum = el.dataset.datum as Corner;
+        changed(true);
+        panel.querySelector<HTMLElement>(`[data-datum="${c.datum}"]`)?.focus();
+      } else if (el.dataset.flip) {
+        c.flip = el.dataset.flip as CamSettings['flip'];
+        changed(true);
+        panel.querySelector<HTMLElement>(`[data-flip="${c.flip}"]`)?.focus();
+      } else if (el.id === 'camSquare') {
+        this.downloadSquare();
+      } else if (el.id === 'camPenBounds' || el.id === 'camPenOutline') {
         this.downloadPenBounds();
       } else if (el.id === 'camAirDl') {
         this.downloadAir();

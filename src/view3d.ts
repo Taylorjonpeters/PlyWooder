@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Part } from './parts';
 import { composeXform, type Region, type Xform } from './geom';
 import { plywoodMaterials, FACE_MM } from './plywood';
+import { CutSim, type SimJob } from './cutSim';
 
 const EDGE_MM = 400;
 
@@ -19,6 +20,8 @@ type Actor = {
   delay: number;
 };
 
+/** How long the parts take to land on the sheets, ms. */
+const PACK_MS = 4500;
 const LINE_OPACITY = 0.3;
 /** Opacity of a part the user has unticked, so it stays in view as context. */
 const DIM_OPACITY = 0.18;
@@ -119,8 +122,13 @@ export class View3D {
   private playing: { from: number; t0: number; dur: number } | null = null;
   private boxes = { start: new THREE.Box3(), end: new THREE.Box3() };
   private userMoved = false;
+  private sheetsOn = true;
   private dimmed = new Set<number>();
   onProgress: (t: number) => void = () => {};
+  /** What the machining part of the animation is doing, or '' outside it. */
+  onCaption: (text: string) => void = () => {};
+  /** The machining that follows the packing, and the share of the timeline packing takes. */
+  private sim: { cut: CutSim; from: number } | null = null;
 
   constructor(private host: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, logarithmicDepthBuffer: true });
@@ -218,6 +226,26 @@ export class View3D {
     this.setProgress(this.progress);
   }
 
+  /**
+   * Add machining to the end of the animation: `job` on the sheet at (ox, oy), or null for none.
+   * It takes over from the packed sheets once every part has landed.
+   */
+  setMachining(job: SimJob | null, ox = 0, oy = 0) {
+    if (this.sim) { this.scene.remove(this.sim.cut.group); this.sim.cut.dispose(); }
+    this.sim = null;
+    if (job) {
+      const cut = new CutSim(job);
+      cut.group.position.set(ox, oy, 0);
+      cut.box.translate(new THREE.Vector3(ox, oy, 0));
+      this.scene.add(cut.group);
+      this.sim = { cut, from: PACK_MS / (PACK_MS + cut.duration) };
+    }
+    this.setProgress(this.progress);
+  }
+
+  /** Where on the timeline the stock turns over (0..1), or null when nothing is flipped. */
+  get flipAt() { return this.sim ? this.sim.from + (1 - this.sim.from) * this.sim.cut.flipAt : null; }
+
   /** Camera pose that fits `box` in view, looking along `dir` (z up). */
   private frame(box: THREE.Box3, dir: THREE.Vector3) {
     const target = box.getCenter(new THREE.Vector3());
@@ -232,8 +260,26 @@ export class View3D {
     return { pos: target.clone().add(d.multiplyScalar(dist)), target };
   }
 
-  setProgress(t: number) {
-    this.progress = t;
+  setProgress(progress: number) {
+    this.progress = progress;
+    const from = this.sim?.from ?? 1;
+    const t = Math.min(1, progress / from);
+    const cutting = !!this.sim && progress > from;
+    this.sheetGroup.visible = this.sheetsOn && !cutting;
+    this.actorGroup.visible = !cutting;
+    if (this.sim) this.sim.cut.group.visible = cutting;
+    this.onCaption(cutting ? this.sim!.cut.set((progress - from) / (1 - from)) : '');
+    if (cutting) {
+      if (this.userMoved) return;
+      // Glide from the packed sheets down to the one being machined, then leave the view alone.
+      const k = ease(Math.min(1, ((progress - from) / (1 - from)) * (this.sim!.cut.duration / 1400)));
+      const a = this.frame(this.boxes.end, new THREE.Vector3(0, -0.3, 1));
+      const b = this.frame(this.sim!.cut.box, new THREE.Vector3(0.35, -1, 0.95));
+      this.camera.position.lerpVectors(a.pos, b.pos, k);
+      this.controls.target.lerpVectors(a.target, b.target, k);
+      this.controls.update();
+      return;
+    }
     for (const a of this.actors) {
       const p = ease(Math.min(1, Math.max(0, (t - a.delay) / 0.55)));
       const dim = this.dimmed.has(a.partId) ? DIM_OPACITY : 1;
@@ -260,7 +306,7 @@ export class View3D {
     }
   }
 
-  play(dur = 4500) {
+  play(dur = PACK_MS + (this.sim?.cut.duration ?? 0)) {
     const from = this.progress >= 0.999 ? 0 : this.progress;
     this.userMoved = false;
     this.playing = { from, t0: performance.now(), dur: dur * (1 - from) };
@@ -273,7 +319,7 @@ export class View3D {
   }
 
   /** Show or hide the cut sheets; the Import step shows only the model. */
-  showSheets(on: boolean) { this.sheetGroup.visible = on; }
+  showSheets(on: boolean) { this.sheetsOn = on; this.setProgress(this.progress); }
 
   pause() { this.playing = null; }
   get isPlaying() { return this.playing !== null; }

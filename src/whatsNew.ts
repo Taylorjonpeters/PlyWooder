@@ -12,6 +12,16 @@ const BUILD = __APP_BUILD__;
 /** Newest first. Keep each line short: what changed, in the words the app uses. */
 const CHANGELOG: { version: string; items: [string, string][] }[] = [
   {
+    version: '0.4.0',
+    items: [
+      ['Two-sided machining.', 'Tick Machine both sides on the G-code step: pick a datum corner and a flip, and get side A and side B files.'],
+      ['Squareness.', 'Without pins, side B is only as accurate as the stock\'s corners. Draw stock edge with pen draws the whole outline, so you can check the stock after the flip.'],
+      ['Alignment square.', 'A printable .stl to screw down at the datum corner, before and after the flip.'],
+      ['Alignment pins.', 'Tick it to line the stock up on two pins in your table, so it need not be square. Run the table file first, and don\'t zero X or Y again.'],
+      ['Flip in Visualize.', 'A GORDIX cuts side A, the sheet turns over, and it cuts side B. Click the flip icon on the timeline to play from the flip.'],
+    ],
+  },
+  {
     version: '0.3.1',
     items: [
       ['Fit to view.', 'Layout sheets size to the window, so a whole sheet shows without scrolling. Full width fills the pane instead.'],

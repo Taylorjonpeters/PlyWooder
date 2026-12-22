@@ -12,6 +12,7 @@ import type { SuggestResult } from './suggest';
 import { toDxf, toSvg, type DxfSheet } from './dxf';
 import { CAM_DEFAULTS, DEFAULT_LIBRARY, DEFAULT_TOOLS, MACHINE_LABELS, STUDIO_TABLES, currentTable, parseTableCfg, gordixFit, type CamSettings } from './cam';
 import { CamWorkspace, type CamSheetRef } from './camView';
+import { FLIP_NAME, pinLength, planSides } from './twoSided';
 import { initTips } from './tip';
 import { setPlayState } from './icons';
 import { View3D, type Sheet3D, type SheetPlacement } from './view3d';
@@ -595,6 +596,14 @@ function bindControls() {
     if (view3d.isPlaying) view3d.pause(); else view3d.play();
     setPlayState($('play'), view3d.isPlaying);
   });
+  $<HTMLSelectElement>('simSheet').addEventListener('change', (e) => { simSheet = Number((e.target as HTMLSelectElement).value); updateMachining(); });
+  $('flipMark').addEventListener('click', () => {
+    if (view3d.flipAt === null) return;
+    view3d.setProgress(view3d.flipAt);
+    view3d.onProgress(view3d.flipAt);
+    view3d.play();
+    setPlayState($('play'), true);
+  });
   $<HTMLInputElement>('scrub').addEventListener('input', (e) => {
     view3d.pause();
     setPlayState($('play'), false);
@@ -858,6 +867,7 @@ function showTab(tab: Tab) {
   // Parts shows the model as designed; the parts-to-sheets animation belongs to Visualize.
   $('viewPane').classList.toggle('plain', tab === '3d');
   view3d.showSheets(tab !== '3d');
+  if (tab === 'visualize') { simSheet = cam.sheetIndex; updateMachining(); }
   if (tab === '3d') { view3d.pause(); view3d.setProgress(0); setPlayState($('play'), false); }
   autoplay3d();
   $('gcodePane').hidden = tab !== 'gcode';
@@ -1203,11 +1213,63 @@ view3d.onProgress = (t) => {
   if (t >= 1) setPlayState($('play'), false);
 };
 
+view3d.onCaption = (text) => {
+  $('simCaption').hidden = !text;
+  if ($('simCaption').textContent !== text) $('simCaption').textContent = text;
+};
+
+/** Space between sheets laid side by side in the 3D view, mm. */
+const SHEET_GAP = 200;
+/** The sheet the two-sided machining is shown on, and what the scene was last built from. */
+let simSheet = 0;
+let simKey = '';
+
+/** On the Visualize step with two-sided machining on, end the animation with the chosen sheet being cut. */
+function updateMachining() {
+  if (state.tab !== 'visualize') return;
+  const c = state.settings.cam;
+  const sheets = isCnc() && c.twoSided ? camSheets() : [];
+  if (simSheet >= sheets.length) simSheet = 0;
+  const pick = $<HTMLSelectElement>('simSheet');
+  pick.hidden = sheets.length < 2;
+  pick.innerHTML = sheets.map((r, i) => `<option value="${i}" ${i === simSheet ? 'selected' : ''}>${esc(`${r.name}, ${r.group}`)}</option>`).join('');
+  const ref = sheets[simSheet];
+  // Planning and carving take a moment on a big sheet, so only when something changed.
+  const key = ref ? JSON.stringify([simSheet, c, ref.sheet.w, ref.sheet.h, ref.sheet.kerf, ref.sheet.shapes.map((s) => [s.key, s.xform])]) + state.fileName : '';
+  if (key === simKey) return;
+  simKey = key;
+  if (!ref) { view3d.setMachining(null); markFlip(); return; }
+  const [a, b] = planSides(ref.sheet, c);
+  const { w, h } = ref.sheet;
+  const table = currentTable(c);
+  view3d.setMachining({
+    w, h, t: a.job.stock, flip: c.flip, datum: c.datum, sides: [a.job.files, b.job.files],
+    pins: a.info?.pins && a.table && { at: a.info.pins, diameter: c.pinDiameter, depth: c.pinDepth, length: pinLength(a.job.stock, c).shop ?? pinLength(a.job.stock, c).max, table: a.table.file },
+    // The belts run to the table's corners; another machine has none, so stand them clear of the sheet.
+    anchors: c.machine === 'gordix'
+      ? { x: Math.max(w / 2 + 60, (table.S + table.N) / 4), y: Math.max(h / 2 + 60, (table.E + table.W) / 4) }
+      : { x: w / 2 + 120, y: h / 2 + 120 },
+  }, ref.si * (w + SHEET_GAP), -ref.gi * (h + SHEET_GAP));
+  markFlip();
+}
+
+/** Put the flip icon over the point on the timeline where the stock turns over. */
+function markFlip() {
+  const at = view3d.flipAt, mark = $('flipMark');
+  mark.hidden = at === null;
+  if (at === null) return;
+  const { flip } = state.settings.cam;
+  mark.style.setProperty('--at', String(at));
+  mark.classList.toggle('flipY', flip === 'y');
+  mark.dataset.tip = `The stock turns over ${FLIP_NAME[flip]}. Click to play from here.`;
+  mark.setAttribute('aria-label', `Play from the flip, ${FLIP_NAME[flip]}`);
+}
+
 function update3d() {
   const s = view();
   const sheets: Sheet3D[] = [];
   const placements: SheetPlacement[] = [];
-  const gap = 200;
+  const gap = SHEET_GAP;
   shownGroups().forEach((g, gi) => {
     g.result?.sheets.forEach((sh, si) => {
       const idx = sheets.length;
@@ -1222,6 +1284,7 @@ function update3d() {
     });
   });
   view3d.setScene(state.parts, placements, sheets);
+  updateMachining();
   has3dSheets = sheets.length > 0;
   if (state.tab === '3d') { view3d.pause(); view3d.setProgress(0); }
   autoplay3d();
