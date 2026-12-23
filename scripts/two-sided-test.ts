@@ -228,7 +228,7 @@ console.log('Visualize follows the G-code');
   (globalThis as unknown as { document: unknown }).document = { createElement: () => ({ width: 0, height: 0, getContext: () => paint }) };
   const cfg = pinCfg({ labels: true, pocketTool: DEFAULT_TOOLS[1].id }), sides = planSides(sheet, cfg);
   const files: [SimSide, number][] = [[2, 0], ...sides.flatMap((s, k) => s.job.files.map((_, i): [SimSide, number] => [k as SimSide, i]))];
-  const items = exportGroups({ label: 't', name: 't', group: 't', fileBase: 't', sheet }, sides, cfg).flatMap((g) => g.items);
+  const items = exportGroups({ label: 't', name: 't', group: 't', folder: 't', fileTail: 't', sheet }, sides, cfg).flatMap((g) => g.items);
   const itemOf = ([side, i]: [SimSide, number]) => items.find((it) => it.id === (side === 2 ? 'table' : `cut-${side ? 'b' : 'a'}-${i}`))!;
   const fileOf = ([side, i]: [SimSide, number]) => (side === 2 ? sides[0].table!.file : sides[side].job.files[i]);
   const sim = new CutSim({

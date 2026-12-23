@@ -221,7 +221,7 @@ export class ExportModal {
     const sheets = this.rows.flatMap((r, i) => {
       if (!this.isPicked(i)) return [];
       const all = r.groups!.flatMap((g) => g.items);
-      return [{ ...r, all, picked: all.filter((it) => this.picked.has(`${i}/${it.id}`)), folder: several ? r.ref.fileBase : undefined }];
+      return [{ ...r, all, picked: all.filter((it) => this.picked.has(`${i}/${it.id}`)), folder: several ? r.ref.folder : undefined }];
     });
     if (!sheets.length) return;
     const project = this.host.project();

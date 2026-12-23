@@ -28,7 +28,7 @@ const panel: PlacedShape = {
   label: { x: 300, y: 200, size: 20 },
 };
 const sheet: CamSheet = { w: 600, h: 400, thickness: 18, kerf: 6.35, edgeMargin: 10, shapes: [panel], title: 'test' };
-const ref: CamSheetRef = { label: '18 mm stock · sheet 1 of 1', name: 'Sheet 1', group: '18 mm stock', fileBase: 'box_18mm_sheet1', sheet };
+const ref: CamSheetRef = { label: '18 mm stock · sheet 1 of 1', name: 'Sheet 1', group: '18 mm stock', folder: 'box_18mm_sheet1', fileTail: 'sheet1_18mm_box', sheet };
 const cfgWith = (over: Partial<CamSettings> = {}): CamSettings => ({ ...CAM_DEFAULTS, tools: DEFAULT_TOOLS, ...over });
 const list = (cfg: CamSettings, r = ref) => exportGroups(r, planSides(r.sheet, cfg), cfg);
 const ids = (cfg: CamSettings) => list(cfg).map((g) => g.id);
@@ -96,9 +96,19 @@ test('names sorted as a folder sorts them are in the order the run sheet runs th
     same(run, [...names].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })));
   }
 });
+test('a name starts with its number and what the file is, and its start alone tells it from the others', () => {
+  const start: Record<string, RegExp> = {
+    cut: /^\d\d_(cut|sideA|sideB|labels[AB]?)_/, table: /^\d\d_table_/, bounds: /^\d\d[a-z]_bounds[AB]?_/, pen: /^\d\d[a-z]_penA?_/, air: /^\d\d[a-z]_air[AB]?_/,
+  };
+  for (const c of CASES) {
+    const { input } = full(c);
+    for (const i of input.picked) if (!start[i.kind].test(i.fileName) || !i.fileName.endsWith('_sheet1_18mm_box.gcode')) throw new Error(i.fileName);
+    same(new Set(input.picked.map((i) => i.fileName.slice(0, 12))).size, input.picked.length);
+  }
+});
 test('the usual files count up from 01 without gaps', () => {
   const { input } = full({ twoSided: true, pins: true }, (id) => id === 'table' || id.startsWith('cut'));
-  same(input.picked.map((i) => i.fileName.match(/sheet1_(\w\w)_/)![1]), input.picked.map((_, i) => String(i + 1).padStart(2, '0')));
+  same(input.picked.map((i) => i.fileName.split('_')[0]), input.picked.map((_, i) => String(i + 1).padStart(2, '0')));
 });
 test('with pins, X and Y are zeroed once, before the table is drilled', () => {
   for (const origin of ['center', 'corner'] as const) {
@@ -114,7 +124,7 @@ test('without pins, a corner origin is zeroed again on side B and a centre one i
 });
 test('Z is zeroed on every side before anything is cut', () => {
   for (const c of CASES) for (const s of full(c, (id) => id.startsWith('cut')).sections) {
-    const i = s.steps.findIndex((x) => /Zero Z on the top/.test(x.text)), cut = s.steps.findIndex((x) => x.file && !/laser/.test(x.file));
+    const i = s.steps.findIndex((x) => /Zero Z on the top/.test(x.text)), cut = s.steps.findIndex((x) => x.file && !/_labels/.test(x.file));
     has(i >= 0 && i < cut, `${s.title}: zero Z at ${i}, cut at ${cut}`);
   }
 });
@@ -122,7 +132,7 @@ test('leaving the table or a side out is said on the run sheet', () => {
   const { cfg, input, sections } = full({ twoSided: true, pins: true }, (id) => id.startsWith('cut-a'));
   has(sections[0].steps.some((s) => /table file is not in this export/.test(s.text)), 'no note about the table');
   const html = runSheetHtml('a <b> & c', [input], cfg);
-  has(/Not in this export:.*_sideB_/.test(html), 'side B not listed as missing');
+  has(/Not in this export:.*<code>\d\d_sideB_/.test(html), 'side B not listed as missing');
   has(html.includes('a &lt;b&gt; &amp; c') && !html.includes('a <b>'), 'name not escaped');
 });
 

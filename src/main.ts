@@ -1185,7 +1185,8 @@ function camSheets(): (CamSheetRef & { gi: number; si: number })[] {
     label: `${g.thickness} mm stock · sheet ${si + 1} of ${g.result!.sheets.length}`,
     name: `Sheet ${si + 1}`,
     group: `${fmtLen(g.thickness, state.settings.units)} stock`,
-    fileBase: `${baseName()}_${g.thickness}mm_sheet${si + 1}`,
+    folder: `${baseName()}_${g.thickness}mm_sheet${si + 1}`,
+    fileTail: `sheet${si + 1}_${g.thickness}mm_${baseName()}`,
     sheet: {
       w: s.sheetW, h: s.sheetH, thickness: g.thickness, kerf: s.kerf, edgeMargin: s.edgeMargin,
       shapes: placedShapes(state.parts, sh.placements, 'true'), title: `${g.thickness} mm sheet ${si + 1}`,

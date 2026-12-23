@@ -5,9 +5,10 @@ import { zeroCorner, type SideJob } from './twoSided';
 /**
  * One sheet of the current layout, as the workspace sees it.
  * `label` is the full name (used in file headers); `name` and `group` are what the picker shows:
- * "Sheet 2" under the heading "18 mm stock".
+ * "Sheet 2" under the heading "18 mm stock". `folder` names the sheet's own folder in a bigger export,
+ * and `fileTail` ends the name of each of its files.
  */
-export type CamSheetRef = { label: string; name: string; group: string; sheet: CamSheet; fileBase: string };
+export type CamSheetRef = { label: string; name: string; group: string; sheet: CamSheet; folder: string; fileTail: string };
 
 /** A G-code file that can be exported. The text is only written when it is asked for. */
 export type ExportItem = {
@@ -45,8 +46,15 @@ const num = (v: number) => String(Math.round(v * 1000) / 1000);
 
 /** The key of a side in item ids: one-sided jobs count as side A. */
 export const sideKey = (s: SideJob) => (s.info?.side === 'b' ? 'b' : 'a');
-/** The side's part of a file name; empty for a one-sided job. */
-const sideFile = (s: SideJob) => (s.info ? `side${sideKey(s).toUpperCase()}_` : '');
+/** The side's letter in a file name, as in `boundsA`; empty for a one-sided job. */
+const sideLetter = (s: SideJob) => (s.info ? sideKey(s).toUpperCase() : '');
+/**
+ * A file's name: its place in the run, what it is, the bit, then the sheet, stock and project, as in
+ * `02_sideA_6mm_sheet1_18mm_box.gcode`. The GORDIX only shows the start of a long name, so whatever
+ * tells two files apart goes first and the project, the same on all of them, goes last.
+ */
+const fileName = (ref: CamSheetRef, what: string, order: string | undefined, bit?: number) =>
+  `${[order, what, ...(bit ? [`${num(bit)}mm`] : []), ref.fileTail].join('_')}.gcode`;
 const sideName = (s: SideJob) => (s.info ? `side ${sideKey(s).toUpperCase()}` : '');
 
 /** `ref` as one of its sides sees it. One-sided jobs keep their names. */
@@ -91,7 +99,7 @@ function jobItems(sheetRef: CamSheetRef, sides: SideJob[], s: SideJob, cfg: CamS
   const start = originPoint(cfg, ref.sheet.w, ref.sheet.h, zeroCorner(s.info));
   return s.job.files.flatMap((f, i) => {
     if (air && f.kind !== 'router') return [];
-    const what = f.kind === 'laser' ? 'laser-labels' : `${num(f.tool!.diameter)}mm-bit`;
+    const what = air ? 'air' : f.kind === 'laser' ? 'labels' : s.info ? 'side' : 'cut';
     const title = f.kind === 'laser' ? 'Laser module' : `${f.tool!.name} · ${num(f.tool!.diameter)} mm`;
     const kind = air ? 'air' : 'cut';
     const id = `${kind}-${sideKey(s)}-${i}`;
@@ -99,7 +107,7 @@ function jobItems(sheetRef: CamSheetRef, sides: SideJob[], s: SideJob, cfg: CamS
       id, kind, side: sideKey(s), bit: f.kind === 'laser' ? 'laser' : title,
       title: air && s.info ? `Side ${sideKey(s).toUpperCase()}: ${title}` : title,
       note: '', ops: f.ops, seconds: estimateSeconds(f.moves, cfg.machine, start),
-      fileName: `${sheetRef.fileBase}_${order.get(id)}_${sideFile(s)}${what}${air ? '_aircut' : ''}.gcode`,
+      fileName: fileName(sheetRef, what + sideLetter(s), order.get(id), f.kind === 'laser' ? undefined : f.tool!.diameter),
       text: (moveLines) => writeGcode(f, { ...context(ref, s, cfg, air ? Math.max(1, cfg.airLift) : 0), index: i + 1, count, moveLines }),
       support: f.moves,
     }];
@@ -113,7 +121,7 @@ function tableItem(sheetRef: CamSheetRef, sides: SideJob[], s: SideJob, cfg: Cam
   return [{
     id: 'table', kind: 'table', side: 'a', bit: `${file.tool!.name} · ${num(file.tool!.diameter)} mm`,
     title: 'Table: pin holes', note: 'Run first, on the bare table', ops: file.ops,
-    fileName: `${sheetRef.fileBase}_${runOrder(sides).get('table')}_table-pins_${num(file.tool!.diameter)}mm-bit.gcode`,
+    fileName: fileName(sheetRef, 'table', runOrder(sides).get('table'), file.tool!.diameter),
     text: (moveLines) => writeGcode(file, {
       ...context(sheetRef, s, cfg), title: `${sheetRef.label} · table`, cutDepth: cfg.pinDepth, side: info, index: 1, count: 1, moveLines,
     }),
@@ -128,7 +136,7 @@ export function boundsItem(sheetRef: CamSheetRef, sides: SideJob[], s: SideJob, 
   return text === null ? null : {
     id: `bounds-${sideKey(s)}`, kind: 'bounds', side: sideKey(s), title: s.info ? `Bounds, ${sideName(s)}` : 'Bounds', ops: [],
     note: `Moves the bit to the stock's ${s.info ? 'datum' : 'lower-left'} corner and stops`,
-    fileName: `${sheetRef.fileBase}_${runOrder(sides).get(`bounds-${sideKey(s)}`)}_${sideFile(s)}bounds.gcode`, text: () => text,
+    fileName: fileName(sheetRef, `bounds${sideLetter(s)}`, runOrder(sides).get(`bounds-${sideKey(s)}`)), text: () => text,
     support: 'edge', // the corner is always past what the stock alone supports
   };
 }
@@ -140,7 +148,7 @@ export function penItem(sheetRef: CamSheetRef, sides: SideJob[], s: SideJob, cfg
   return text === null ? null : {
     id: 'pen', kind: 'pen', side: sideKey(s), title: 'Stock edge with pen', ops: [],
     note: s.info ? 'Draw once under the stock, before side A' : 'Draw under the stock, to place it against',
-    fileName: `${sheetRef.fileBase}_${runOrder(sides).get(`pen-${sideKey(s)}`)}_${sideFile(s)}pen-bounds.gcode`, text: () => text,
+    fileName: fileName(sheetRef, `pen${sideLetter(s)}`, runOrder(sides).get(`pen-${sideKey(s)}`)), text: () => text,
     support: null, // the pen marks where the stock goes, so the machine stands on the table
   };
 }
