@@ -1,19 +1,43 @@
 // Toolpath planning and G-code output: npm run test:cam
 // Uses small hand-made parts for exact geometry, plus the bundled STEP sample and the hand-made
 // DXF from `npm run test:dxf` for realistic sheets. Writes sample files to scripts/out/.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { partsFromStep, type Part } from '../src/parts';
 import { partsFromDxf } from '../src/dxfImport';
 import { nest, type NestSettings } from '../src/nest';
 import { placedShapes, type PlacedShape } from '../src/layout';
 import type { Poly, Pt } from '../src/geom';
-import { planSheet, tableReach, gordixFit, parseTableCfg, CAM_DEFAULTS, DEFAULT_TOOLS, STUDIO_TABLES, stockKey, type CamSettings, type CamSheet, type Move } from '../src/cam';
+import { planSheet, tableReach, gordixFit, parseTableCfg, CAM_DEFAULTS, DEFAULT_TOOLS, STUDIO_TABLES, stockKey, type CamSettings, type CamSheet, type Move, type Tool } from '../src/cam';
 import { writeGcode, estimateSeconds } from '../src/gcode';
 
 let failures = 0;
+/**
+ * The bits a job is cut with: the main one for pockets, holes and outlines, and a smaller one for the
+ * checks that change bits. Every check runs once with the app's own defaults, exactly as shipped, and
+ * once with each set of custom bits, so sizes have to be worked out from `bit()`, never written in.
+ */
+type Bits = { label: string; main: Tool; small: Tool; cfg: Partial<CamSettings> };
+const custom = (label: string, main: Tool, small: Tool): Bits =>
+  ({ label, main, small, cfg: { tools: [main, small], pocketTool: main.id, holeTool: main.id, outlineTool: main.id } });
+const flat = (id: string, diameter: number, over: Partial<Tool> = {}): Tool =>
+  ({ id, name: `Custom ${diameter} mm`, kind: 'flat', diameter, feed: 900, plungeFeed: 280, depthPerPass: 2.5, ...over });
+const shipped = (id: string) => DEFAULT_TOOLS.find((t) => t.id === id)!;
+const BIT_SETS: Bits[] = [
+  { label: 'SED0602 (60L), the default', main: shipped('sed0602-60l'), small: shipped('iap0901-zrn'), cfg: {} },
+  custom('custom 1/4" and 1/8"', flat('bit-a', 6.35), flat('bit-b', 3.175)),
+  custom('custom 8 and 4 mm', flat('bit-c', 8, { rpm: 16000 }), flat('bit-d', 4)),
+];
+let bits = BIT_SETS[0];
+const bit = () => bits.main.diameter;
+const radius = () => bit() / 2;
+
 function test(name: string, fn: () => void) {
-  try { fn(); console.log(`  ok    ${name}`); } catch (e) { failures++; console.log(`  FAIL  ${name}\n        ${(e as Error).message}`); }
+  const failed: string[] = [];
+  for (bits of BIT_SETS) try { fn(); } catch (e) { failed.push(`${bits.label}: ${(e as Error).message}`); }
+  bits = BIT_SETS[0];
+  if (failed.length) failures++;
+  console.log(failed.length ? `  FAIL  ${name}\n        ${failed.join('\n        ')}` : `  ok    ${name}`);
 }
 function expect(cond: boolean, msg: string) { if (!cond) throw new Error(msg); }
 
@@ -29,9 +53,9 @@ const slotPanel: PlacedShape = {
   label: { x: 200, y: 200, size: 20 },
 };
 const sheetOf = (shapes: PlacedShape[], over: Partial<CamSheet> = {}): CamSheet => ({
-  w: 600, h: 400, thickness: 18, kerf: 6.35, edgeMargin: 10, shapes, title: 'test', ...over,
+  w: 600, h: 400, thickness: 18, kerf: bit(), edgeMargin: 10, shapes, title: 'test', ...over,
 });
-const cfgWith = (over: Partial<CamSettings> = {}): CamSettings => ({ ...CAM_DEFAULTS, tools: DEFAULT_TOOLS, ...over });
+const cfgWith = (over: Partial<CamSettings> = {}): CamSettings => ({ ...CAM_DEFAULTS, tools: DEFAULT_TOOLS, ...bits.cfg, ...over });
 const allMoves = (files: { moves: Move[] }[]) => files.flatMap((f) => f.moves);
 const closest = (moves: Move[], p: Pt, op: Move['op']) =>
   Math.min(...moves.filter((m) => m.op === op && !m.rapid).map((m) => Math.hypot(m.x - p.x, m.y - p.y)));
@@ -62,9 +86,9 @@ test('one bit for everything gives one file', () => {
 });
 
 test('a different hole bit splits the job into one file per bit change, in cutting order', () => {
-  const job = planSheet(sheetOf([slotPanel]), cfgWith({ holeTool: 'flat-3.175' }));
+  const job = planSheet(sheetOf([slotPanel]), cfgWith({ holeTool: bits.small.id }));
   const desc = job.files.map((f) => `${f.ops.join('+')}@${f.tool?.diameter}`).join(' | ');
-  expect(desc === 'pocket@6.35 | hole@3.175 | outline@6.35', desc);
+  expect(desc === `pocket@${bit()} | hole@${bits.small.diameter} | outline@${bit()}`, desc);
 });
 
 // --- depths, ramps, tabs -------------------------------------------------------
@@ -138,9 +162,10 @@ test('a small hole is milled out completely, leaving no loose offcut, with no ta
   const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ clearOffcutsUpTo: 100 })).files);
   const z = -18.5;
   // Every point of the 18 x 60 slot, kept a bit radius in from its walls, is under the bit at full depth.
-  for (let x = 143.2; x <= 154.8; x += 1.45) for (let y = 133.2; y <= 186.8; y += 2) {
+  const inset = radius() + 0.025;
+  for (let x = 140 + inset; x <= 158 - inset; x += 1.45) for (let y = 130 + inset; y <= 190 - inset; y += 2) {
     const d = pathDist(moves, { x, y }, 'hole', z);
-    expect(d <= 3.175 + 0.01, `uncut at ${x.toFixed(1)},${y.toFixed(1)}: nearest bit centre ${d.toFixed(2)} mm away`);
+    expect(d <= radius() + 0.01, `uncut at ${x.toFixed(1)},${y.toFixed(1)}: nearest bit centre ${d.toFixed(2)} mm away`);
   }
   expect(!moves.some((m) => m.tab && m.op === 'hole'), 'a cleared hole has tabs');
 });
@@ -155,26 +180,27 @@ test('the last ring of a cleared hole is its wall', () => {
 
 test('with offcut clearing off, a small hole is cut around its edge only', () => {
   const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ clearOffcuts: false })).files);
-  expect(pathDist(moves, { x: 149, y: 160 }, 'hole', -18.5) > 5, "the slot's middle is cut");
+  // Half the 18 mm slot, less the bit's radius: only the wall path is that far from the middle.
+  expect(pathDist(moves, { x: 149, y: 160 }, 'hole', -18.5) > 9 - radius() - 0.01, "the slot's middle is cut");
 });
 
 test('a hole bigger than the clearing size is cut around its edge only', () => {
   const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ clearOffcutsUpTo: 59 })).files);
   const d = pathDist(moves, { x: 149, y: 160 }, 'hole', -18.5);
-  expect(d > 5, `the slot's middle is cut (${d.toFixed(2)} mm from a hole move)`);
+  expect(d > 9 - radius() - 0.01, `the slot's middle is cut (${d.toFixed(2)} mm from a hole move)`);
 });
 
 /** A U-shaped part with a bar across its open end: the outline cuts trap a ~50 x 60 mm scrap piece. */
 const trapped = (): PlacedShape[] => [
   { ...slotPanel, key: 'u#0', pockets: [], regions: [{ outer: [{ x: 100, y: 100 }, { x: 200, y: 100 }, { x: 200, y: 200 }, { x: 180, y: 200 }, { x: 180, y: 130 }, { x: 120, y: 130 }, { x: 120, y: 200 }, { x: 100, y: 200 }], holes: [] }] },
-  { ...slotPanel, key: 'bar#0', pockets: [], regions: [{ outer: rect(100, 206.35, 100, 30), holes: [] }] },
+  { ...slotPanel, key: 'bar#0', pockets: [], regions: [{ outer: rect(100, 200 + bit(), 100, 30), holes: [] }] },
 ];
 
 test('scrap trapped between parts is milled away before it can come loose', () => {
   const moves = allMoves(planSheet(sheetOf(trapped()), cfgWith({ clearOffcutsUpTo: 100 })).files);
   for (let x = 128; x <= 172; x += 4) for (let y = 138; y <= 198; y += 4) {
     const d = pathDist(moves, { x, y }, 'outline', -18.5);
-    expect(d <= 3.175 + 0.01, `scrap left at ${x},${y}: nearest bit centre ${d.toFixed(2)} mm away`);
+    expect(d <= radius() + 0.01, `scrap left at ${x},${y}: nearest bit centre ${d.toFixed(2)} mm away`);
   }
   // The clearing comes before the outline cuts that would free it.
   const ops = moves.filter((m) => !m.rapid && m.z < -18).map((m) => Math.hypot(m.x - 150, m.y - 165) < 10);
@@ -183,7 +209,7 @@ test('scrap trapped between parts is milled away before it can come loose', () =
 
 test('scrap clearing never cuts into a part', () => {
   const moves = allMoves(planSheet(sheetOf(trapped()), cfgWith({ clearOffcutsUpTo: 100 })).files).filter((m) => !m.rapid && m.op === 'outline');
-  const r = DEFAULT_TOOLS.find((t) => t.id === CAM_DEFAULTS.outlineTool)!.diameter / 2;
+  const r = radius();
   const polys = trapped().map((sh) => sh.regions[0].outer);
   const inPoly = (p: Pt, q: Poly) => q.reduce((c, a, i) => { const b = q[(i + 1) % q.length]; return (a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x ? !c : c; }, false);
   const edgeDist = (p: Pt, q: Poly) => Math.min(...q.map((a, i) => {
@@ -206,14 +232,14 @@ const slotCorners = [{ x: 140, y: 130 }, { x: 158, y: 130 }, { x: 158, y: 190 },
 test('without dogbones a round bit stays a radius × √2 from slot corners', () => {
   const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ dogbones: false })).files);
   const d = Math.min(...slotCorners.map((c) => closest(moves, c, 'hole')));
-  expect(Math.abs(d - 3.175 * Math.SQRT2) < 0.05, `closest approach ${d.toFixed(3)} mm`);
+  expect(Math.abs(d - radius() * Math.SQRT2) < 0.05, `closest approach ${d.toFixed(3)} mm`);
 });
 
 test('dogbones let the bit reach every slot corner', () => {
   const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ dogbones: true })).files);
   for (const c of slotCorners) {
     const d = closest(moves, c, 'hole');
-    expect(d <= 3.175 + 0.3, `bit centre gets ${d.toFixed(3)} mm from corner ${c.x},${c.y}; touching is 3.175`);
+    expect(d <= radius() + 0.3, `bit centre gets ${d.toFixed(3)} mm from corner ${c.x},${c.y}; touching is ${radius()}`);
   }
 });
 
@@ -226,19 +252,19 @@ test('dogbones reach the inside corners of an outline notch', () => {
   const moves = allMoves(planSheet(sheetOf([u]), cfgWith({ dogbones: true })).files);
   for (const c of [{ x: 160, y: 140 }, { x: 140, y: 140 }]) {
     const d = closest(moves, c, 'outline');
-    expect(d <= 3.175 + 0.3, `bit centre gets ${d.toFixed(3)} mm from notch corner ${c.x},${c.y}`);
+    expect(d <= radius() + 0.3, `bit centre gets ${d.toFixed(3)} mm from notch corner ${c.x},${c.y}`);
   }
 });
 
 test('fit allowance widens the slot by the allowance', () => {
   const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ fitAllowance: 0.4 })).files).filter((m) => m.op === 'hole' && !m.rapid);
-  const width = Math.max(...moves.map((m) => m.x)) - Math.min(...moves.map((m) => m.x)) + 6.35;
+  const width = Math.max(...moves.map((m) => m.x)) - Math.min(...moves.map((m) => m.x)) + bit();
   expect(Math.abs(width - 18.4) < 0.02, `slot cut ${width.toFixed(3)} mm wide, expected 18.4`);
 });
 
 test('fit allowance narrows the outline by the allowance', () => {
   const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith({ fitAllowance: 0.4 })).files).filter((m) => m.op === 'outline' && !m.rapid);
-  const width = Math.max(...moves.map((m) => m.x)) - Math.min(...moves.map((m) => m.x)) - 6.35;
+  const width = Math.max(...moves.map((m) => m.x)) - Math.min(...moves.map((m) => m.x)) - bit();
   expect(Math.abs(width - 199.6) < 0.02, `panel cut ${width.toFixed(3)} mm wide, expected 199.6`);
 });
 
@@ -258,7 +284,7 @@ test('GORDIX rapids carry F2000 and plunges use the plunge feed', () => {
     const v = Object.fromEntries(w.slice(1).map((x) => [x[0], Number(x.slice(1))]));
     if (v.F !== undefined) f = v.F;
     if (w[0] === 'G0' && (v.X !== undefined || v.Y !== undefined)) expect(f === 2000, `G0 at F${f}: ${w.join(' ')}`);
-    if (w[0] === 'G1' && v.Z !== undefined && v.X === undefined && v.Z < z) expect(f === 300, `plunge at F${f}: ${w.join(' ')}`);
+    if (w[0] === 'G1' && v.Z !== undefined && v.X === undefined && v.Z < z) expect(f === bits.main.plungeFeed, `plunge at F${f}: ${w.join(' ')}`);
     if (v.Z !== undefined) z = v.Z;
   }
 });
@@ -302,10 +328,16 @@ test('a GORDIX air cut keeps the bit at the safe height, inside the firmware Z l
 test('GRBL files start the spindle, use a corner origin and end with M30', () => {
   const [text] = gcodeOf(sheetOf([slotPanel]), cfgWith({ machine: 'grbl', origin: 'corner', rpm: 18000 }));
   const w = words(text);
-  expect(w.some((x) => x.join(' ') === 'M3 S18000'), 'no M3 S18000');
+  const rpm = bits.main.rpm ?? 18000; // a bit's own speed wins over the machine's
+  expect(w.some((x) => x.join(' ') === `M3 S${rpm}`), `no M3 S${rpm}`);
   expect(w[w.length - 1][0] === 'M30', `last line ${w[w.length - 1].join(' ')}`);
   const xs = w.flatMap((x) => x.filter((y) => y[0] === 'X').map((y) => Number(y.slice(1))));
   expect(Math.min(...xs) >= 0, `X goes to ${Math.min(...xs)} with a corner origin`);
+});
+
+test('SED0602 (60L) is the bit for pockets, holes and outlines until another is picked', () => {
+  for (const k of ['pocketTool', 'holeTool', 'outlineTool'] as const) expect(CAM_DEFAULTS[k] === 'sed0602-60l', `${k} is ${CAM_DEFAULTS[k]}`);
+  expect(shipped('sed0602-60l').diameter === 6, 'SED0602 is a 6 mm bit');
 });
 
 // --- checks ---------------------------------------------------------------------
@@ -332,7 +364,7 @@ test('cuts outside the GORDIX work area are flagged', () => {
 });
 
 test('an outline bit wider than the layout bit is flagged', () => {
-  const job = planSheet(sheetOf([slotPanel], { kerf: 3.175 }), cfgWith());
+  const job = planSheet(sheetOf([slotPanel], { kerf: bit() / 2 }), cfgWith());
   expect(job.warnings.some((w) => /wider than the layout/.test(w)), job.warnings.join(' | ') || 'no warnings');
 });
 
@@ -400,19 +432,24 @@ test('an upright sheet on a table that reaches further along Y keeps the machine
 // --- real sheets ---------------------------------------------------------------
 console.log('sample sheets');
 const require = createRequire(import.meta.url);
-const occt = await require('occt-import-js')();
 // placedShapes looks parts up by id, which is their index in the full list, so keep the list whole.
-const stepParts = partsFromStep(occt, new Uint8Array(readFileSync('public/samples/RrReid_YarnStorage.step')));
-const dxfParts = partsFromDxf(readFileSync('scripts/out/handmade.dxf', 'utf8'), 18).parts;
+// Neither file is in the repository: the STEP sample is git-ignored, and `npm run test:dxf` writes the DXF.
+const SAMPLES: [string, string, (file: string) => Promise<Part[]>][] = [
+  ['yarn', 'public/samples/RrReid_YarnStorage.step', async (f) => partsFromStep(await require('occt-import-js')(), new Uint8Array(readFileSync(f)))],
+  ['handmade', 'scripts/out/handmade.dxf', async (f) => partsFromDxf(readFileSync(f, 'utf8'), 18).parts],
+];
+let skipped = 0;
 mkdirSync('scripts/out', { recursive: true });
-for (const [name, parts] of [['yarn', stepParts], ['handmade', dxfParts]] as const) {
+for (const [name, file, load] of SAMPLES) {
+  if (!existsSync(file)) { skipped++; console.log(`  SKIP  ${name}: ${file} is missing`); continue; }
+  const parts = await load(file);
   const t = parts.find((p) => p.isPanel)!.thickness;
   const same = parts.filter((p) => p.isPanel && Math.abs(p.thickness - t) < 0.3);
   // The 4 × 8 ft GORDIX work area.
-  const s: NestSettings = { sheetW: 2160, sheetH: 830, edgeMargin: 10, kerf: 6.35, errorGap: 3, shareCuts: true, mode: 'optimal', shape: 'true', rotation: 'free90', effort: 'quick' };
+  const s: NestSettings = { sheetW: 2160, sheetH: 830, edgeMargin: 10, kerf: bit(), errorGap: 3, shareCuts: true, mode: 'optimal', shape: 'true', rotation: 'free90', effort: 'quick' };
   const r = nest(same.map((p) => ({ key: `${p.id}`, partId: p.id, regions: p.regions, hull: p.hull, w: p.w, h: p.h, area: p.area })), s);
   const sheet: CamSheet = { w: s.sheetW, h: s.sheetH, thickness: t, kerf: s.kerf, edgeMargin: s.edgeMargin, shapes: placedShapes(parts, r.sheets[0].placements, 'true'), title: `${name} sheet 1` };
-  const cfg = cfgWith({ labels: true, dogbones: true, holeTool: 'flat-3.175' });
+  const cfg = cfgWith({ labels: true, dogbones: true, holeTool: bits.small.id });
   test(`${name}: plans on the GORDIX work area without warnings`, () => {
     const job = planSheet(sheet, cfg);
     expect(!job.warnings.length, job.warnings.join(' | '));
@@ -421,5 +458,5 @@ for (const [name, parts] of [['yarn', stepParts], ['handmade', dxfParts]] as con
   gcodeOf(sheet, cfg).forEach((text, i) => writeFileSync(`scripts/out/${name}-${i + 1}.gcode`, text));
 }
 
-console.log(failures ? `\n${failures} failure(s)` : '\nall CAM checks passed; sample files in scripts/out/');
+console.log(failures ? `\n${failures} failure(s)` : `\nall CAM checks passed${skipped ? `, ${skipped} sample sheet(s) skipped` : ''}; sample files in scripts/out/`);
 process.exit(failures ? 1 : 0);
