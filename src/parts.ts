@@ -1,6 +1,7 @@
 import {
   type Poly, type Region, type Xform,
   unionAll, convexHull, minAreaRectAngle, rotatePoly, bbox, applyXform, regionArea,
+  CURVE_TOL,
 } from './geom';
 
 export type V3 = [number, number, number];
@@ -195,7 +196,7 @@ export function partsFromStep(occt: Occt, bytes: Uint8Array): Part[] {
   const res = occt.ReadStepFile(bytes, {
     linearUnit: 'millimeter',
     linearDeflectionType: 'absolute_value',
-    linearDeflection: 0.2,
+    linearDeflection: CURVE_TOL,
     angularDeflection: 0.2,
   });
   if (!res.success) throw new Error('Could not read this STEP file.');

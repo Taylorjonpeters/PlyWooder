@@ -268,6 +268,54 @@ test('fit allowance narrows the outline by the allowance', () => {
   expect(Math.abs(width - 199.6) < 0.02, `panel cut ${width.toFixed(3)} mm wide, expected 199.6`);
 });
 
+// --- curves ---------------------------------------------------------------------
+/** The sharpest bend, degrees, and the shortest move of the last pass round an arc centred at `c`, away from its ends. */
+const bends = (moves: Move[], onArc: (p: Pt) => boolean) => {
+  const last = Math.min(...moves.map((m) => m.z));
+  let worst = 0, shortest = Infinity, n = 0;
+  for (let i = 1; i < moves.length - 1; i++) {
+    const [a, b, c] = [moves[i - 1], moves[i], moves[i + 1]];
+    if (b.rapid || c.rapid || [a, b, c].some((m) => m.z !== last || !onArc(m))) continue;
+    const l = Math.hypot(b.x - a.x, b.y - a.y), k = Math.hypot(c.x - b.x, c.y - b.y);
+    const t = Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(b.y - a.y, b.x - a.x);
+    worst = Math.max(worst, Math.abs(Math.atan2(Math.sin(t), Math.cos(t))) * 180 / Math.PI); shortest = Math.min(shortest, l, k); n++;
+  }
+  return { worst, shortest, n };
+};
+/** A 200 mm square with one corner rounded to 100 mm radius, as a DXF in mm or inches. */
+const roundedDxf = (inches: boolean) => {
+  const k = inches ? 25.4 : 1, v = (x: number, y: number, b = 0) => `10\n${x / k}\n20\n${y / k}\n42\n${b}\n`;
+  return `0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n${inches ? 1 : 4}\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\n0\n90\n5\n70\n1\n`
+    + v(0, 0) + v(200, 0) + v(200, 100, Math.tan(Math.PI / 8)) + v(100, 200) + v(0, 200) + '0\nENDSEC\n0\nEOF\n';
+};
+test('curves are cut in slight bends and no specks, in mm and inch drawings', () => {
+  for (const inches of [false, true]) {
+    const [part] = partsFromDxf(roundedDxf(inches), 18).parts;
+    expect(Math.abs(part.w - 200) < 0.05 && Math.abs(part.h - 200) < 0.05, `part is ${part.w} x ${part.h}`);
+    const shape: PlacedShape = { ...slotPanel, part, pockets: [], regions: part.regions.map((r) => ({ outer: r.outer.map((p) => ({ x: p.x + 100, y: p.y + 100 })), holes: [] })) };
+    const moves = allMoves(planSheet(sheetOf([shape]), cfgWith({ tabs: false })).files).filter((m) => m.op === 'outline');
+    // Which corner is round depends on how the part was turned on import, so look round all four.
+    const box = { x0: 100, x1: 300, y0: 100, y1: 300 }, R = 100 + radius();
+    const arcs = [[box.x0 + 100, box.y0 + 100], [box.x1 - 100, box.y0 + 100], [box.x0 + 100, box.y1 - 100], [box.x1 - 100, box.y1 - 100]]
+      .map(([x, y]) => bends(moves, (p) => Math.abs(Math.hypot(p.x - x, p.y - y) - R) < 0.05)).sort((a, b) => b.n - a.n);
+    expect(arcs[0].n > 30, `only ${arcs[0].n} bends round the arc`);
+    expect(arcs[0].worst < 2 && arcs[0].shortest > 0.3, `bends up to ${arcs[0].worst.toFixed(2)}°, moves down to ${arcs[0].shortest.toFixed(2)} mm (${inches ? 'in' : 'mm'})`);
+  }
+});
+test('a curve near the sheet edge gets no extra cuts out to the edge', () => {
+  const [part] = partsFromDxf(roundedDxf(false), 18).parts;
+  const shape: PlacedShape = { ...slotPanel, part, pockets: [], regions: part.regions.map((r) => ({ outer: r.outer.map((p) => ({ x: p.x + 5, y: p.y + 5 })), holes: [] })) };
+  const sheet = sheetOf([shape], { w: 210, h: 210 });
+  const moves = allMoves(planSheet(sheet, cfgWith({ tabs: false, clearOffcuts: false })).files);
+  // Square corners may run out to the edge, straight across. A slanted run to the edge comes off the curve.
+  const atEdge = (m: Move) => Math.min(m.x, m.y, 210 - m.x, 210 - m.y) < 0.2;
+  const slanted = moves.filter((m, i) => {
+    const q = moves[i - 1];
+    return q && !m.rapid && atEdge(m) !== atEdge(q) && Math.min(Math.abs(m.x - q.x), Math.abs(m.y - q.y)) > 0.05;
+  });
+  expect(!slanted.length, `${slanted.length} slanted cuts to the sheet's edge`);
+});
+
 // --- dialects -------------------------------------------------------------------
 console.log('G-code');
 test('GORDIX router files use only the commands GORDIX Studio writes', () => {

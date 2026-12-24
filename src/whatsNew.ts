@@ -18,6 +18,7 @@ const CHANGELOG: { version: string; items: [string, string][] }[] = [
       ['Squareness.', 'Without pins, side B is only as accurate as the stock\'s corners. Draw stock edge with pen draws the whole outline, so you can check the stock after the flip.'],
       ['Alignment square.', 'A printable .stl to screw down at the datum corner, before and after the flip.'],
       ['Alignment pins.', 'Tick it to line the stock up on two pins in your table, so it need not be square. Run the table file first, and don\'t zero X or Y again.'],
+      ['Smoother curves.', 'Curves are cut in much finer steps, so the machine no longer slows and scorches the wood at each one. Export old jobs again to get this.'],
       ['Export G-code.', 'One dialog lists every file: side A, side B, stock placement and air cuts, for each sheet. Tick what you want and save it all at once. File names start with their number in the run, then what the file is, and each sheet gets its own folder.'],
       ['Run sheet.', 'A printable checklist goes with the export: which file to run, which bit to load, when to zero and when to flip.'],
       ['G-code run in Visualize.', 'The sidebar lists the files in run order and follows the cut, down to the line being run. Click a file to play from there.'],

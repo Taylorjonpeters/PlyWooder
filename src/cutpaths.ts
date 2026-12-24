@@ -24,6 +24,8 @@ export type CutNetwork = {
 
 const SCALE = 1000;
 const TOL = 0.05; // mm: lines closer than this are the same line
+/** Two cuts bending less than 20° where they meet are one cut going on, such as round a curve. */
+const CARRIES_ON = Math.cos((20 * Math.PI) / 180);
 
 function toolPaths(regions: Region[], halfBit: number): Pt[][] {
   const co = new ClipperLib.ClipperOffset(2, 0.05 * SCALE);
@@ -194,7 +196,7 @@ function planStrokes(segments: CutSegment[], w: number, h: number, maxLead: numb
       if (e >= baseEdges) continue;
       const back = dirFrom(e, n);
       const d = { x: -back.x, y: -back.y };
-      if (adj[n].some((f) => f !== e && (() => { const q = dirFrom(f, n); return q.x * d.x + q.y * d.y > 0.9998; })())) continue;
+      if (adj[n].some((f) => f !== e && (() => { const q = dirFrom(f, n); return q.x * d.x + q.y * d.y > CARRIES_ON; })())) continue;
       const tb = Math.min(
         d.x < -1e-9 ? -p.x / d.x : d.x > 1e-9 ? (w - p.x) / d.x : Infinity,
         d.y < -1e-9 ? -p.y / d.y : d.y > 1e-9 ? (h - p.y) / d.y : Infinity,

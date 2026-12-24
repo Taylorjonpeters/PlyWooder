@@ -5,7 +5,7 @@ import type { Poly } from '../src/geom';
 import { CAM_DEFAULTS, DEFAULT_TOOLS, type CamSettings, type CamSheet } from '../src/cam';
 import { writeGcode } from '../src/gcode';
 import { boundsItem, exportGroups, supportShortfall, type CamSheetRef } from '../src/gcodeExport';
-import { runSections, runSheetHtml } from '../src/runSheet';
+import { makitaDial, runSections, runSheetHtml } from '../src/runSheet';
 import { planSides } from '../src/twoSided';
 
 let failures = 0;
@@ -28,7 +28,7 @@ const panel: PlacedShape = {
   label: { x: 300, y: 200, size: 20 },
 };
 const sheet: CamSheet = { w: 600, h: 400, thickness: 18, kerf: 6.35, edgeMargin: 10, shapes: [panel], title: 'test' };
-const ref: CamSheetRef = { label: '18 mm stock · sheet 1 of 1', name: 'Sheet 1', group: '18 mm stock', folder: 'box_18mm_sheet1', fileTail: 'sheet1_18mm_box', sheet };
+const ref: CamSheetRef = { label: '18 mm stock · sheet 1 of 1', name: 'Sheet 1', group: '18 mm stock', folder: 'box_18mm_sheet1', fileSheet: 's1', fileTail: '18mm_box', sheet };
 const cfgWith = (over: Partial<CamSettings> = {}): CamSettings => ({ ...CAM_DEFAULTS, tools: DEFAULT_TOOLS, ...over });
 const list = (cfg: CamSettings, r = ref) => exportGroups(r, planSides(r.sheet, cfg), cfg);
 const ids = (cfg: CamSettings) => list(cfg).map((g) => g.id);
@@ -102,9 +102,20 @@ test('a name starts with its number and what the file is, and its start alone te
   };
   for (const c of CASES) {
     const { input } = full(c);
-    for (const i of input.picked) if (!start[i.kind].test(i.fileName) || !i.fileName.endsWith('_sheet1_18mm_box.gcode')) throw new Error(i.fileName);
-    same(new Set(input.picked.map((i) => i.fileName.slice(0, 12))).size, input.picked.length);
+    for (const i of input.picked) if (!start[i.kind].test(i.fileName) || !i.fileName.endsWith('_18mm_box.gcode') || !/_s1(_|$)/.test(i.fileName.slice(0, 15))) throw new Error(i.fileName);
+    same(new Set(input.picked.map((i) => i.fileName.slice(0, 15))).size, input.picked.length);
+    for (const i of input.picked) if (['table', 'cut', 'air'].includes(i.kind) && i.bit !== 'laser' && !i.fileName.slice(0, 15).includes('_6mm')) throw new Error(`no bit in ${i.fileName.slice(0, 15)}`);
   }
+});
+test('the GORDIX run sheet gives a router speed for the bit once, before the first cut, and again only when it changes', () => {
+  const speeds = (over: Partial<CamSettings>) => full(over, (id) => id === 'table' || id.startsWith('cut')).sections.flatMap((s) => s.steps).map((s) => s.text.match(/turn the router down towards ([\d,]+) rpm \(dial (\d)/)?.slice(1).join('/')).flatMap((x) => x ?? []);
+  same(speeds({ twoSided: true, pins: true }), ['17,000/3']);
+  same(full({ twoSided: true, pins: true }).sections[0].steps.findIndex((s) => /turn the router down/.test(s.text)), 0);
+  const [a, b] = CAM_DEFAULTS.tools;
+  same(speeds({ twoSided: false, tools: [a, { ...b, rpm: 22000 }], outlineTool: b.id }), ['17,000/3', '22,000/4']);
+  same(speeds({ twoSided: false, machine: 'grbl' }), []);
+  same(speeds({ twoSided: false, tools: [{ ...a, rpm: 0 }] }), []);
+  same([10000, 11500, 18000, 30000].map(makitaDial), [1, 2, 3, 6]);
 });
 test('the usual files count up from 01 without gaps', () => {
   const { input } = full({ twoSided: true, pins: true }, (id) => id === 'table' || id.startsWith('cut'));

@@ -11,6 +11,13 @@ export type RunSection = { title: string; steps: RunStep[] };
 
 export type RunSheetInput = { ref: CamSheetRef; sides: SideJob[]; all: ExportItem[]; picked: ExportItem[]; warnings: string[]; folder?: string };
 
+/** Speeds at dial settings 1 to 6 of the Makita RT0701C, a common router for these machines, rpm. */
+const MAKITA_DIAL = [10000, 12000, 17000, 22000, 27000, 30000];
+/** GORDIX Studio's feed guide says not to go below dial 3 in wood. */
+const GORDIX_MIN_RPM = MAKITA_DIAL[2];
+/** The nearest dial setting to a speed, 1 to 6. */
+export const makitaDial = (rpm: number) => MAKITA_DIAL.reduce((best, v, i) => (Math.abs(v - rpm) < Math.abs(MAKITA_DIAL[best] - rpm) ? i : best), 0) + 1;
+
 /**
  * What to do at the machine for one sheet, in order, for the files being exported. It says the same
  * as the headers of the files themselves (src/gcode.ts), so the two must be kept in step.
@@ -23,10 +30,21 @@ export function runSections({ ref, sides, picked, all }: RunSheetInput, cfg: Cam
   const run = (it: ExportItem): RunStep => ({ text: 'Run', file: it.fileName, seconds: it.seconds });
   let zeroed = false;
   let last: string | undefined;
+  // The GORDIX can't set its router's speed. The dial rides on the machine, so any change has to come before it moves.
+  let speed: number | undefined;
+  const setSpeed = (bit: string | undefined): RunStep[] => {
+    const wanted = all.find((x) => x.bit === bit && x.rpm)?.rpm;
+    if (cfg.machine !== 'gordix' || !wanted) return [];
+    const rpm = Math.max(GORDIX_MIN_RPM, wanted);
+    if (rpm === speed) return [];
+    speed = rpm;
+    return [{ text: `If this bit burns the wood, turn the router down towards ${rpm.toLocaleString('en-US')} rpm (dial ${makitaDial(rpm)} on a Makita RT0701C). Do it with the router off and the GORDIX standing still.` }];
+  };
 
   const [table] = has('table', 'a');
   if (table) {
     out.push({ title: 'Table', steps: [
+      ...setSpeed(table.bit),
       { text: `Clear the table, with no stock on it. Load the ${table.bit}.` },
       { text: `Zero X and Y at the ${cfg.origin === 'center' ? 'centre' : `${zero(sides[0])} corner`} of where the stock will lie. Zero Z on the bare table.` },
       run(table),
@@ -80,6 +98,7 @@ export function runSections({ ref, sides, picked, all }: RunSheetInput, cfg: Cam
     let ready: string | undefined;
     const load = (bit: string | undefined) => {
       if (bit === undefined || bit === ready) return;
+      steps.push(...setSpeed(bit));
       steps.push({ text: bit === 'laser' ? 'Switch to the laser module.' : `${bit === last ? 'Keep' : 'Load'} the ${bit}${bit === last ? ' in' : ''}. Zero Z on the top of the material.` });
       ready = last = bit;
     };

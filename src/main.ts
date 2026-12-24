@@ -1186,7 +1186,9 @@ function camSheets(): (CamSheetRef & { gi: number; si: number })[] {
     name: `Sheet ${si + 1}`,
     group: `${fmtLen(g.thickness, state.settings.units)} stock`,
     folder: `${baseName()}_${g.thickness}mm_sheet${si + 1}`,
-    fileTail: `sheet${si + 1}_${g.thickness}mm_${baseName()}`,
+    // With several stocks, which one matters more than the bit: a file for thicker stock cuts into the table.
+    fileSheet: shownGroups().length > 1 ? `s${si + 1}_${g.thickness}mm` : `s${si + 1}`,
+    fileTail: shownGroups().length > 1 ? baseName() : `${g.thickness}mm_${baseName()}`,
     sheet: {
       w: s.sheetW, h: s.sheetH, thickness: g.thickness, kerf: s.kerf, edgeMargin: s.edgeMargin,
       shapes: placedShapes(state.parts, sh.placements, 'true'), title: `${g.thickness} mm sheet ${si + 1}`,

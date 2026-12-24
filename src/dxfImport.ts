@@ -1,5 +1,5 @@
 import { ShapeUtils, Vector2 } from 'three';
-import { type Poly, type Pt, area } from './geom';
+import { type Poly, type Pt, area, thinPath, CURVE_TOL } from './geom';
 import { buildPart, type MeshData, type Part } from './parts';
 
 /**
@@ -82,11 +82,11 @@ const nums = (c: Pair[], code: number) => c.filter((q) => q[0] === code).map((q)
 // Geometry
 // ---------------------------------------------------------------------------
 
-/** Points along an arc, with chord error under TOL. Angles in radians, counter-clockwise from a0 to a1. */
-function arcPts(c: Pt, r: number, a0: number, a1: number): Pt[] {
+/** Points along an arc that stay within `tol` (drawing units) of it. Angles in radians, counter-clockwise from a0 to a1. */
+function arcPts(c: Pt, r: number, a0: number, a1: number, tol: number): Pt[] {
   let sweep = a1 - a0;
   while (sweep <= 0) sweep += Math.PI * 2;
-  const step = 2 * Math.acos(Math.max(-1, Math.min(1, 1 - TOL / Math.max(r, TOL))));
+  const step = 2 * Math.acos(Math.max(-1, Math.min(1, 1 - tol / Math.max(r, tol))));
   const n = Math.max(2, Math.min(720, Math.ceil(sweep / Math.max(step, 1e-3))));
   return Array.from({ length: n + 1 }, (_, i) => {
     const a = a0 + (sweep * i) / n;
@@ -95,7 +95,7 @@ function arcPts(c: Pt, r: number, a0: number, a1: number): Pt[] {
 }
 
 /** Polyline vertices with bulges (arc segments) into points. */
-function bulgePts(vs: { p: Pt; bulge: number }[], closed: boolean): Pt[] {
+function bulgePts(vs: { p: Pt; bulge: number }[], closed: boolean, tol: number): Pt[] {
   const out: Pt[] = [];
   const n = vs.length;
   for (let i = 0; i < (closed ? n : n - 1); i++) {
@@ -110,15 +110,15 @@ function bulgePts(vs: { p: Pt; bulge: number }[], closed: boolean): Pt[] {
     const h = Math.sqrt(Math.max(0, r * r - (chord / 2) ** 2)) * Math.sign(bulge) * (Math.abs(theta) > Math.PI ? -1 : 1);
     const c = { x: mx - (h * (b.y - a.y)) / chord, y: my + (h * (b.x - a.x)) / chord };
     const a0 = Math.atan2(a.y - c.y, a.x - c.x), a1 = Math.atan2(b.y - c.y, b.x - c.x);
-    const pts = bulge > 0 ? arcPts(c, r, a0, a1) : arcPts(c, r, a1, a0).reverse();
+    const pts = bulge > 0 ? arcPts(c, r, a0, a1, tol) : arcPts(c, r, a1, a0, tol).reverse();
     out.push(...pts.slice(1, -1));
   }
   if (!closed && n) out.push(vs[n - 1].p);
   return out;
 }
 
-/** NURBS curve by de Boor, sampled evenly in parameter. */
-function splinePts(c: Pair[]): Pt[] {
+/** NURBS curve by de Boor, sampled finely and evenly in parameter, then thinned to `tol` (drawing units). */
+function splinePts(c: Pair[], tol: number): Pt[] {
   const deg = num(c, 71, 3);
   const knots = nums(c, 40);
   const xs = nums(c, 10), ys = nums(c, 20);
@@ -130,7 +130,7 @@ function splinePts(c: Pair[]): Pt[] {
     return fx.length >= 2 ? fx.map((x, i) => ({ x, y: fy[i] ?? 0 })) : ctrl.map(({ x, y }) => ({ x, y }));
   }
   const t0 = knots[deg], t1 = knots[knots.length - deg - 1];
-  const samples = Math.max(16, ctrl.length * 12);
+  const samples = Math.max(128, ctrl.length * 64);
   const out: Pt[] = [];
   for (let s = 0; s <= samples; s++) {
     const t = Math.min(t1 - 1e-9, t0 + ((t1 - t0) * s) / samples);
@@ -150,7 +150,7 @@ function splinePts(c: Pair[]): Pt[] {
     }
     out.push({ x: d[deg].x / d[deg].w, y: d[deg].y / d[deg].w });
   }
-  return out;
+  return thinPath(out, tol);
 }
 
 type Xf = (p: Pt) => Pt;
@@ -160,6 +160,9 @@ const ident: Xf = (p) => p;
 const ocs = (c: Pair[]): Xf => (num(c, 230, 1) < 0 ? (p) => ({ x: -p.x, y: p.y }) : ident);
 
 function collect(entities: Entity[], blocks: Map<string, Block>, xf: Xf, shapes: Shape[], labels: Label[], depth = 0) {
+  // The curve tolerance is in mm, so in an inch drawing or a scaled block it is another number of drawing units.
+  const o0 = xf({ x: 0, y: 0 }), o1 = xf({ x: 1, y: 1 });
+  const tol = CURVE_TOL / Math.max(1e-6, Math.hypot(o1.x - o0.x, o1.y - o0.y) / Math.SQRT2);
   for (let i = 0; i < entities.length; i++) {
     const { type, codes: c } = entities[i];
     const layer = str(c, 8) ?? '0';
@@ -171,19 +174,19 @@ function collect(entities: Entity[], blocks: Map<string, Block>, xf: Xf, shapes:
         shapes.push({ pts: [xf({ x: num(c, 10), y: num(c, 20) }), xf({ x: num(c, 11), y: num(c, 21) })], closed: false, layer });
         break;
       case 'CIRCLE': {
-        const pts = arcPts({ x: num(c, 10), y: num(c, 20) }, num(c, 40), 0, Math.PI * 2);
+        const pts = arcPts({ x: num(c, 10), y: num(c, 20) }, num(c, 40), 0, Math.PI * 2, tol);
         add(pts.slice(0, -1), true);
         break;
       }
       case 'ARC':
-        add(arcPts({ x: num(c, 10), y: num(c, 20) }, num(c, 40), (num(c, 50) * Math.PI) / 180, (num(c, 51) * Math.PI) / 180), false);
+        add(arcPts({ x: num(c, 10), y: num(c, 20) }, num(c, 40), (num(c, 50) * Math.PI) / 180, (num(c, 51) * Math.PI) / 180, tol), false);
         break;
       case 'ELLIPSE': {
         const cx = num(c, 10), cy = num(c, 20), mx = num(c, 11), my = num(c, 21), ratio = num(c, 40, 1);
         let p0 = num(c, 41, 0), p1 = num(c, 42, Math.PI * 2);
         while (p1 <= p0) p1 += Math.PI * 2;
         const R = Math.hypot(mx, my), rot = Math.atan2(my, mx);
-        const n = Math.max(24, Math.ceil(((p1 - p0) / (Math.PI * 2)) * 180));
+        const n = Math.min(1440, Math.max(24, Math.ceil((p1 - p0) / (2 * Math.acos(Math.max(0, 1 - tol / Math.max(R, tol)))))));
         const pts = Array.from({ length: n + 1 }, (_, k) => {
           const t = p0 + ((p1 - p0) * k) / n;
           const ex = R * Math.cos(t), ey = R * ratio * Math.sin(t);
@@ -201,7 +204,7 @@ function collect(entities: Entity[], blocks: Map<string, Block>, xf: Xf, shapes:
           else if (code === 42 && vs.length) vs[vs.length - 1].bulge = parseFloat(v);
         }
         const closed = (num(c, 70) & 1) === 1;
-        add(bulgePts(vs, closed), closed);
+        add(bulgePts(vs, closed, tol), closed);
         break;
       }
       case 'POLYLINE': {
@@ -213,12 +216,12 @@ function collect(entities: Entity[], blocks: Map<string, Block>, xf: Xf, shapes:
         }
         if (entities[i + 1]?.type === 'SEQEND') i++;
         if (flags & (16 | 64)) break; // polygon / polyface meshes are 3D, not outlines
-        add(bulgePts(vs, (flags & 1) === 1), (flags & 1) === 1);
+        add(bulgePts(vs, (flags & 1) === 1, tol), (flags & 1) === 1);
         break;
       }
       case 'SPLINE': {
         const closed = (num(c, 70) & 1) === 1;
-        add(splinePts(c), closed);
+        add(splinePts(c, tol), closed);
         break;
       }
       case 'INSERT': {

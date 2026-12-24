@@ -1,4 +1,4 @@
-import { type Pt, type Poly, type Region, area, bbox, offsetRegions, regionArea, subtract, sweepPaths } from './geom';
+import { type Pt, type Poly, type Region, area, bbox, offsetRegions, regionArea, subtract, sweepPaths, thinPath, CURVE_TOL } from './geom';
 import { cutNetwork } from './cutpaths';
 import type { PlacedShape } from './layout';
 import { strokeText, textWidth } from './font';
@@ -531,7 +531,10 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
   };
 
   /** All passes of one path down to `depth`; open paths zig-zag so the bit never lifts between depths. */
-  const cutPath = (pts: Pt[], closed: boolean, depth: number, op: OpKind, tabTop: number, withTabs: boolean, grid?: number) => {
+  const cutPath = (route: Pt[], closed: boolean, depth: number, op: OpKind, tabTop: number, withTabs: boolean, grid?: number) => {
+    if (route.length < 2) return;
+    // Offsetting leaves specks of moves along curves, which make the machine stutter.
+    const pts = thinPath(route, CURVE_TOL / 2);
     if (pts.length < 2) return;
     const lv = grid ? gridLevels(depth, grid) : levels(depth, tool.depthPerPass);
     const L = pathLength(pts);
@@ -551,15 +554,33 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
     rapidTo(p, op);
     let from = 0;
     for (const z of levels(depth, tool.depthPerPass)) {
-      zTo(from, op);
+      zTo(0, op);
+      // Back down the hole already drilled at the cutting feed: creeping there only rubs its walls.
+      if (from < 0) feedTo(p, from, op);
       zTo(z, op);
       push({ rapid: true, x: p.x, y: p.y, z: safe, op });
       from = z;
     }
   };
 
+  /**
+   * Down round a circle in one unbroken spiral, then once round at the bottom to level it. The bit
+   * never stands still or lifts out part way, which is what burns a small hole. It sinks no faster
+   * than the plunge feed, and no more than a pass a turn.
+   */
+  const spiral = (c: Pt, r: number, depth: number, op: OpKind) => {
+    // Sides within 0.01 mm of the circle: shorter ones only make the machine stutter.
+    const n = Math.max(12, Math.ceil(Math.PI / Math.acos(1 - 0.01 / r) / 4) * 4);
+    const ring = circle(c, r, n);
+    const drop = Math.min(tool.depthPerPass, (2 * Math.PI * r * tool.plungeFeed) / tool.feed);
+    const down = Math.ceil((depth / drop) * n);
+    rapidTo(ring[0], op);
+    zTo(0, op);
+    for (let i = 1; i <= down + n; i++) feedTo(ring[i % n], -depth * Math.min(1, i / down), op);
+  };
+
   const finish = () => { if (moves.length && cur.z < safe) push({ rapid: true, x: cur.x, y: cur.y, z: safe, op: moves[moves.length - 1].op }); return moves; };
-  return { cutPath, drill, finish, get pos() { return { x: cur.x, y: cur.y }; } };
+  return { cutPath, drill, spiral, finish, get pos() { return { x: cur.x, y: cur.y }; } };
 }
 
 /** Closed loops in nearest-neighbour order from `start`, each starting at its closest vertex. */
@@ -581,12 +602,21 @@ function orderLoops(loops: Poly[], start: Pt): Pt[][] {
 /** The bit that cuts pin holes, and the width it cuts them to. */
 export const pinTool = (cfg: CamSettings) => ({ tool: toolById(cfg, cfg.holeTool), width: cfg.pinDiameter + Math.max(0, cfg.pinClearance) });
 
+/** The least room round the bit for spiralling down a pin hole, mm. In a tighter one it drills. */
+const PIN_SPIRAL_MIN = 0.3;
+
 /** Cut a pin hole at each centre, `depth` deep, cleared from the middle out. */
 function cutPins(w: ReturnType<typeof routerWriter>, pins: Pt[], cfg: CamSettings, depth: number) {
   const { tool, width } = pinTool(cfg);
   const wall = (width - tool.diameter) / 2;
-  const step = Math.max(0.05, tool.diameter * Math.min(0.9, Math.max(0.1, cfg.stepover)));
+  // Under half the bit, so the first ring leaves no core standing in the middle.
+  const step = Math.max(0.05, tool.diameter * Math.min(0.45, Math.max(0.1, cfg.stepover)));
   for (const p of pins) {
+    if (wall >= PIN_SPIRAL_MIN) {
+      const rings = Math.ceil(wall / step - 1e-9);
+      for (let k = 1; k <= rings; k++) w.spiral(p, (wall * k) / rings, depth, 'pin');
+      continue;
+    }
     w.drill(p, depth, 'pin');
     if (wall < 0.02) continue;
     const rings = Math.ceil(wall / step - 1e-9);

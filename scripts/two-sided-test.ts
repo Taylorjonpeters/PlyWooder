@@ -139,18 +139,6 @@ const pinCfg = (over: Partial<CamSettings> = {}) => cfgWith({ pins: true, ...ove
 type P = { x: number; y: number };
 const same = (a: P[], b: P[]) => a.length === b.length && a.every((p) => b.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < 1e-6));
 const tableText = (s: SideJob, cfg: CamSettings) => writeGcode(s.table!.file, { ...ctx(s, cfg), side: s.table!.info, cutDepth: cfg.pinDepth, index: 1, count: 1 });
-/** Where the bit goes down below Z0, in machine coordinates, rounded. */
-const plunges = (text: string) => {
-  let x = 0, y = 0; const out = new Set<string>();
-  for (const l of text.split('\n')) {
-    if (!/^G[01]/.test(l)) continue;
-    const X = l.match(/ X(\S+)/), Y = l.match(/ Y(\S+)/), Z = l.match(/ Z(\S+)/);
-    if (X) x = Number(X[1]);
-    if (Y) y = Number(Y[1]);
-    if (Z && Number(Z[1]) < 0 && !X && !Y) out.add(`${x.toFixed(2)},${y.toFixed(2)}`);
-  }
-  return out;
-};
 test('the holes land on the same two pins after the flip, but not after a wrong one', () => {
   for (const flip of ['x', 'y'] as const) {
     const [a, b] = planSides(sheet, pinCfg({ flip }));
@@ -174,11 +162,21 @@ test('pins stay clear of every part and every cut, on both sides', () => {
     }
   }
 });
+/** Every XY a file reaches below Z0. */
+const below = (text: string) => {
+  const out = new Set<string>(); let x = '', y = '', z = 0;
+  for (const l of text.split('\n')) {
+    if (!/^G[01] /.test(l)) continue;
+    x = l.match(/ X(\S+)/)?.[1] ?? x; y = l.match(/ Y(\S+)/)?.[1] ?? y; z = Number(l.match(/ Z(\S+)/)?.[1] ?? z);
+    if (z < 0) out.add(`${x},${y}`);
+  }
+  return out;
+};
 test('the table and the stock are drilled at the same machine XY, from either origin', () => {
   for (const origin of ['center', 'corner'] as const) for (const datum of CORNERS) {
     const cfg = pinCfg({ origin, datum });
     const [a] = planSides(sheet, cfg);
-    const t = plunges(tableText(a, cfg)), s = plunges(write(a, cfg));
+    const t = below(tableText(a, cfg)), s = below(write(a, cfg));
     expect(t.size >= 2 && [...t].every((p) => s.has(p)), `${origin}/${datum}: table ${[...t]} vs stock`);
   }
 });
@@ -194,6 +192,27 @@ test('table holes go to their depth, stock holes right through and before anythi
   const ops = moves(a).map((m) => m.op);
   expect(ops.lastIndexOf('pin') < ops.findIndex((o) => o !== 'pin'), 'pins are not first');
   expect(!cuts(b, 'pin').length && !b.table, 'side B drills pins');
+});
+test('pin holes are spiralled out: no standing still, no lifting part way, and no core left', () => {
+  const small = { ...CAM_DEFAULTS.tools[0], id: 'small', diameter: 3, depthPerPass: 1.5, feed: 800, plungeFeed: 250 };
+  for (const over of [{}, { tools: [small], holeTool: 'small' }, { tools: [small], holeTool: 'small', stepover: 0.9 }]) {
+    const cfg = pinCfg(over), [a] = planSides(sheet, cfg);
+    const { tool, moves: ms } = a.table!.file, c = a.info!.pins![0], t = tool!;
+    let lifts = 0, least = Infinity, atBottom = 0;
+    ms.forEach((m, i) => {
+      const q = ms[i - 1];
+      if (!q || Math.hypot(m.x - c.x, m.y - c.y) > 10) return;
+      const flat = Math.hypot(m.x - q.x, m.y - q.y), down = q.z - m.z;
+      if (m.rapid && q.z < 0) { lifts++; expect(near(q.z, -cfg.pinDepth), `lifts out at Z${q.z}`); }
+      if (m.rapid || m.z >= 0) return;
+      expect(flat > 0, `stands still at Z${m.z}`);
+      expect((down / Math.hypot(flat, down)) * m.f <= t.plungeFeed + 1, 'sinks faster than the plunge feed');
+      least = Math.min(least, Math.hypot(m.x - c.x, m.y - c.y));
+      if (near(m.z, -cfg.pinDepth) && near(q.z, -cfg.pinDepth)) atBottom += flat;
+    });
+    expect(least <= t.diameter / 2, `a core ${(2 * (least - t.diameter / 2)).toFixed(2)} mm wide is left`);
+    expect(lifts >= 1 && atBottom > 2 * Math.PI * least * 0.95, 'the bottom is not levelled');
+  }
 });
 test('holes come out at pin diameter + extra width, and a pin the bit\'s size is drilled', () => {
   const [a] = planSides(sheet, pinCfg());
@@ -228,7 +247,7 @@ console.log('Visualize follows the G-code');
   (globalThis as unknown as { document: unknown }).document = { createElement: () => ({ width: 0, height: 0, getContext: () => paint }) };
   const cfg = pinCfg({ labels: true, pocketTool: DEFAULT_TOOLS[1].id }), sides = planSides(sheet, cfg);
   const files: [SimSide, number][] = [[2, 0], ...sides.flatMap((s, k) => s.job.files.map((_, i): [SimSide, number] => [k as SimSide, i]))];
-  const items = exportGroups({ label: 't', name: 't', group: 't', folder: 't', fileTail: 't', sheet }, sides, cfg).flatMap((g) => g.items);
+  const items = exportGroups({ label: 't', name: 't', group: 't', folder: 't', fileSheet: 's1', fileTail: 't', sheet }, sides, cfg).flatMap((g) => g.items);
   const itemOf = ([side, i]: [SimSide, number]) => items.find((it) => it.id === (side === 2 ? 'table' : `cut-${side ? 'b' : 'a'}-${i}`))!;
   const fileOf = ([side, i]: [SimSide, number]) => (side === 2 ? sides[0].table!.file : sides[side].job.files[i]);
   const sim = new CutSim({
