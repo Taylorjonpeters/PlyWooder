@@ -9,6 +9,15 @@ export type Region = { outer: Poly; holes: Poly[] };
 // Clipper works in integers; 1 unit = 1 micron.
 const SCALE = 1000;
 
+/**
+ * How far a straight piece of a curve may stray from the true curve, mm. The machine slows at every
+ * bend between pieces and can scorch the wood there, so the bends have to be slight. GORDIX Studio
+ * draws its curves to the same 0.01 mm.
+ */
+export const CURVE_TOL = 0.01;
+/** Tidying has to stay well under that, or it takes the curve's own points out again, mm. */
+const TIDY_TOL = 0.002;
+
 const toPath = (p: Poly) => p.map((q) => ({ X: Math.round(q.x * SCALE), Y: Math.round(q.y * SCALE) }));
 const fromPath = (p: ClipperLib.Path): Poly => p.map((q) => ({ x: q.X / SCALE, y: q.Y / SCALE }));
 
@@ -35,7 +44,7 @@ function treeToRegions(tree: ClipperLib.PolyTree): Region[] {
 }
 
 /** Union of many (possibly overlapping, any orientation) polygons into clean regions. */
-export function unionAll(polys: Poly[], cleanTol = 0.02): Region[] {
+export function unionAll(polys: Poly[], cleanTol = TIDY_TOL): Region[] {
   const c = new ClipperLib.Clipper();
   const paths = polys.filter((p) => p.length >= 3).map(toPath);
   for (const p of paths) if (!ClipperLib.Clipper.Orientation(p)) p.reverse();
@@ -67,7 +76,7 @@ export function subtract(keep: Poly[], cut: Poly[]): Region[] {
 export function offsetRegions(rs: Region[], delta: number): Poly[] {
   const polys = rs.flatMap((r) => [r.outer, ...r.holes]);
   if (Math.abs(delta) < 1e-6) return polys;
-  const co = new ClipperLib.ClipperOffset(2, 0.05 * SCALE);
+  const co = new ClipperLib.ClipperOffset(2, CURVE_TOL * SCALE);
   co.AddPaths(polys.map(toPath), ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon);
   const sol: ClipperLib.Paths = [];
   co.Execute(sol, delta * SCALE);
@@ -76,15 +85,33 @@ export function offsetRegions(rs: Region[], delta: number): Poly[] {
 
 /** The area a round bit of radius `r` sweeps along open paths, as oriented polygons. */
 export function sweepPaths(paths: Pt[][], r: number): Poly[] {
-  const co = new ClipperLib.ClipperOffset(2, 0.05 * SCALE);
+  const co = new ClipperLib.ClipperOffset(2, CURVE_TOL * SCALE);
   co.AddPaths(paths.filter((p) => p.length >= 2).map(toPath), ClipperLib.JoinType.jtRound, ClipperLib.EndType.etOpenRound);
   const sol: ClipperLib.Paths = [];
   co.Execute(sol, r * SCALE);
   return sol.map(fromPath);
 }
 
+/** Drop the points of a path that it stays within `tol` of without (Douglas-Peucker). Keeps both ends. */
+export function thinPath(pts: Pt[], tol: number): Pt[] {
+  const keep = new Set([0, pts.length - 1]);
+  const todo: [number, number][] = [[0, pts.length - 1]];
+  for (let span = todo.pop(); span; span = todo.pop()) {
+    const [i, j] = span, a = pts[i], b = pts[j];
+    const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy;
+    let far = -1, most = tol;
+    for (let k = i + 1; k < j; k++) {
+      const p = pts[k], t = L2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2)) : 0;
+      const d = Math.hypot(a.x + dx * t - p.x, a.y + dy * t - p.y);
+      if (d > most) { most = d; far = k; }
+    }
+    if (far > 0) { keep.add(far); todo.push([i, far], [far, j]); }
+  }
+  return pts.filter((_, i) => keep.has(i));
+}
+
 /** Remove points that lie on a straight line between their neighbours (tessellation noise). */
-function dropCollinear(p: Poly, tol = 0.01): Poly {
+function dropCollinear(p: Poly, tol = TIDY_TOL): Poly {
   if (p.length < 4) return p;
   const out: Poly = [];
   for (let i = 0; i < p.length; i++) {

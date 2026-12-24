@@ -15,6 +15,7 @@
       <symbol id="i-pause" viewBox="0 0 16 16"><path d="M3.5 2.5h3.2v11H3.5zM9.3 2.5h3.2v11H9.3z" fill="currentColor" /></symbol>
       <symbol id="i-close" viewBox="0 0 16 16"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></symbol>
       <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M2.5 8h10.5M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></symbol>
+      <symbol id="i-flip" viewBox="0 0 16 16"><path d="M8 1.5v13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2 1.8" /><path d="M6 4v8.5H1.5z" fill="currentColor" /><path d="M10 4v8.5h4.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></symbol>
       <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></symbol>
       <symbol id="i-save" viewBox="0 0 16 16"><path d="M3 2.5h8l2.5 2.5v8.5a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5v-10.5a.5.5 0 0 1 .5-.5zM5 2.5v3.5h5V2.5M5 13.5v-4h6v4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /></symbol>
     </svg>
@@ -208,6 +209,8 @@
         </div>
         </div>
         <div id="camSettings" hidden></div>
+        <!-- Step 4: the G-code files in run order, following the animation (simTimeline.ts). -->
+        <div id="simTimeline" hidden></div>
 
         <details class="legal">
           <summary>Use at your own discretion</summary>
@@ -269,9 +272,21 @@
             <h2>Open a STEP or DXF file to get started</h2>
             <p>Each solid or closed outline becomes a part. Drop one anywhere on this page.</p>
           </div>
+          <details class="previewBox" id="previewBox" hidden>
+            <summary>Preview settings</summary>
+            <label class="check"><input type="checkbox" id="showRisk" /> Show tipping warnings</label>
+            <label class="check"><input type="checkbox" id="pauseOnRisk" /> Pause at tipping warnings</label>
+            <p class="hint" id="riskHint" hidden></p>
+          </details>
           <div class="player">
             <button id="play" aria-label="Play"><svg class="ico" aria-hidden="true"><use href="#i-play" /></svg></button>
-            <input type="range" id="scrub" min="0" max="1000" value="0" />
+            <span class="scrubWrap">
+              <span class="scrubBar" id="scrubBar" aria-hidden="true"><i></i><span id="scrubRisk"></span></span>
+              <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Animation progress" />
+              <button class="flipMark" id="flipMark" type="button" hidden><svg class="ico" aria-hidden="true"><use href="#i-flip" /></svg></button>
+            </span>
+            <select id="simSheet" aria-label="Sheet to machine" hidden></select>
+            <span class="simCaption" id="simCaption" hidden></span>
           </div>
         </div>
         <div class="pane" id="gcodePane" hidden>
@@ -283,16 +298,20 @@
             <div class="camMain">
               <div class="camBar">
                 <div class="sheetStrip" id="camSheet" role="tablist" aria-label="Sheets"></div>
+                <div class="seg sideSeg" id="camSide" role="group" aria-label="Side" hidden>
+                  <button type="button" data-side="0">Side A</button>
+                  <button type="button" data-side="1">Side B</button>
+                </div>
                 <span class="stockBadge" id="camStock" hidden></span>
                 <span class="camSummary" id="camSummary"></span>
-                <button class="primary" id="camDownloadAll">Download all files</button>
+                <button class="primary" id="camExport" type="button">Export G-code…</button>
               </div>
               <div class="warn" id="camWarn" hidden></div>
               <div class="camFiles" id="camFiles"></div>
               <div class="camPreview">
                 <svg id="camSvg" role="img" aria-label="Toolpath preview"></svg>
                 <div class="camKey">
-                  <span><i class="op pocket"></i>Pockets</span><span><i class="op hole"></i>Holes</span><span><i class="op outline"></i>Outlines</span>
+                  <span id="camKeyPin"><i class="op pin"></i>Pin holes</span><span><i class="op pocket"></i>Pockets</span><span><i class="op hole"></i>Holes</span><span><i class="op outline"></i>Outlines</span>
                   <span><i class="op tab"></i>Tabs</span><span><i class="op label"></i>Labels</span><span><i class="op rapid"></i>Travel</span>
                 </div>
               </div>

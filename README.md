@@ -2,7 +2,7 @@
 
 **Try it: https://taylorjonpeters.github.io/PlyWooder/**
 
-Drop in a STEP or DXF file. PlyWooder lays the flat parts out on plywood sheets and exports DXF, SVG and G-code. Built to be compatible with the GORDIX CNC. Vibe-coded.
+Drop in a STEP or DXF file. PlyWooder lays the flat parts out on plywood sheets and exports DXF, SVG and G-code, including two-sided machining. Built to be compatible with the GORDIX CNC. Vibe-coded.
 
 ## Run it
 
