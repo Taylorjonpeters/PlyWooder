@@ -120,7 +120,7 @@ input:focus-visible, select:focus-visible, .seg button:focus-visible { outline-o
    --------------------------------------------------------------------------- */
 .app { display: grid; grid-template-columns: 320px 1fr; height: 100vh; }
 .side { background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: var(--sp-4) var(--sp-4) 0; }
-#layoutSettings, #camSettings { padding-bottom: var(--sp-5); }
+#layoutSettings, #camSettings, #exportSettings { padding-bottom: var(--sp-5); }
 .brand { display: flex; align-items: center; gap: var(--sp-3); }
 .brand .mascot { width: 56px; height: 56px; flex: none; }
 .brand h1 { margin: 0; font-size: var(--fs-xl); letter-spacing: -0.02em; }
@@ -184,7 +184,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .ghost { border: 1px solid var(--field-line); background: var(--panel); }
 .ghost:hover, .primary:hover { filter: brightness(1.05); }
 .ghost:disabled:hover, .primary:disabled:hover { filter: none; }
-.sheetHead .ghost, .camFile .ghost { min-height: var(--control-h-sm); padding: 0 var(--sp-2); font-size: var(--fs-xs); }
+.sheetHead .ghost { min-height: var(--control-h-sm); padding: 0 var(--sp-2); font-size: var(--fs-xs); }
 
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--field-line); border-radius: var(--r-ctl); overflow: hidden; }
 .seg button { min-height: calc(var(--control-h) - 2px); border: 0; background: var(--field-bg); padding: 0 6px; font-size: var(--fs-sm); cursor: pointer; }
@@ -365,7 +365,7 @@ details.steps li { white-space: pre-wrap; }
   .brand { padding-top: var(--sp-4); }
   #fileSection { margin-top: 0; padding-bottom: var(--sp-4); border-bottom: 1px solid var(--line); }
   .main { order: 1; min-height: 80vh; }
-  #layoutSettings, #camSettings, #simTimeline { order: 2; padding: var(--sp-4); background: var(--panel); border-top: 1px solid var(--line); }
+  #layoutSettings, #camSettings, #exportSettings, #simTimeline { order: 2; padding: var(--sp-4); background: var(--panel); border-top: 1px solid var(--line); }
   .sideActions {
     position: fixed; left: 0; right: 0; bottom: 0; margin: 0; z-index: 5;
     grid-auto-flow: column; grid-auto-columns: 1fr;
@@ -410,7 +410,7 @@ details.steps li { white-space: pre-wrap; }
 .camBar .primary { margin-left: auto; }
 #camWarn { margin: 0; }
 .camFiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: var(--sp-2); }
-.camFile { display: grid; grid-template-columns: 26px 1fr auto; gap: 10px; align-items: center; padding: var(--sp-2) var(--sp-3); }
+.camFile { display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: center; padding: var(--sp-2) var(--sp-3); }
 .camFile .n { width: 24px; height: 24px; border-radius: 50%; background: var(--bg); display: grid; place-items: center; font-weight: 600; font-size: var(--fs-xs); }
 .camFile b { display: block; font-size: var(--fs-sm); }
 .camFile small { display: block; color: var(--muted); font-size: var(--fs-xs); }
@@ -574,7 +574,7 @@ svg.wand .spark { fill: currentColor; stroke: none; }
 .whatsNewBox ul { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
 
 /* ---------------------------------------------------------------------------
-   Two-sided machining: the datum picker, its notice, and the Visualize caption
+   Two-sided machining: the datum picker, its notice, and the Simulate caption
    --------------------------------------------------------------------------- */
 .sideSeg { width: 150px; }
 .sideSeg[hidden] { display: none; }
@@ -614,40 +614,76 @@ svg.wand .spark { fill: currentColor; stroke: none; }
 .flipMark .ico { width: 16px; height: 16px; }
 .flipMark.flipY .ico { transform: rotate(90deg); }
 
-/* Export G-code dialog: sheet, then group, then file, each level indented under its checkbox. */
-.exportBox { width: min(640px, 100%); }
-.exportBox input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
-.exportBox small { color: var(--muted); font-size: var(--fs-xs); }
-.exportBulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); background: var(--bg); font-size: var(--fs-sm); }
-.exportBulk[hidden] { display: none; }
-.exportBulk label { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; color: var(--ink); cursor: pointer; }
-.exportBody { flex: 1; min-height: 0; overflow-y: auto; }
-.exportSheet { padding: 0 var(--sp-4); border-bottom: 1px solid var(--line); }
-.exportSheet:last-child { border-bottom: 0; }
-.exportSheet[open] { padding-bottom: var(--sp-3); }
-.exportSheet summary { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) 0; cursor: pointer; list-style: none; }
-.exportSheet summary::-webkit-details-marker { display: none; }
-.exportSheet summary::after { content: ''; width: 7px; height: 7px; margin: 0 4px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg) translate(-2px, -2px); }
-.exportSheet[open] summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
-.exportSheet summary input { margin-top: 0; }
-.exportSheet summary small { margin-left: auto; }
-.exportSheet .warn { margin: 0 0 var(--sp-2) 24px; }
-.exportGroup { padding-left: 24px; }
-.exportGroup + .exportGroup { margin-top: var(--sp-2); }
-.exportGroupHead, .exportFile { display: flex; flex-direction: row; align-items: flex-start; gap: var(--sp-2); margin: 0; padding: 5px 0; color: var(--ink); font-size: var(--fs-sm); cursor: pointer; }
-.exportGroupHead span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-2); }
-.exportFile { margin-left: 24px; }
-.exportFile span { display: grid; min-width: 0; }
-.exportFile b { font-weight: 500; }
-.exportName { overflow-wrap: anywhere; }
+/* Export step: one table of files grouped by sheet, with the export button held at the foot. */
+#exportPane { display: flex; flex-direction: column; overflow: hidden; container-type: inline-size; }
+#exportPane[hidden] { display: none; }
+#exportPane input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
+.exportScroll { flex: 1; min-height: 0; overflow: auto; padding: var(--sp-4); }
+.exportScroll > * { max-width: 1000px; margin-left: auto; margin-right: auto; }
+.exportNotice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) var(--sp-3); }
+.exportNotice.notice.warn { border-left: 3px solid var(--warn-ink); }
+.exportBulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); margin-bottom: var(--sp-3); font-size: var(--fs-sm); }
+.exportBulk label { display: flex; align-items: center; gap: 6px; color: var(--ink); cursor: pointer; }
+.exportTable { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); font-size: var(--fs-sm); }
+.exportTable.stale { opacity: 0.45; }
+.exportTable th, .exportTable td { padding: 6px var(--sp-2); text-align: left; vertical-align: top; }
+.exportTable thead th { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); }
+.exportTable small { color: var(--muted); font-size: var(--fs-xs); font-weight: 400; }
+.exportTable .xTick { width: 16px; padding-left: var(--sp-3); }
+.exportTable .xName { overflow-wrap: anywhere; }
+.exportTable .xName label { display: inline; font-size: inherit; color: var(--ink); cursor: pointer; }
+.exportTable .xTime { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.xSheet > * { border-top: 1px solid var(--line); background: var(--bg); }
+.xSheetHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.xSheetHead button { display: inline-flex; align-items: center; gap: var(--sp-2); padding: 0; border: 0; background: none; font: 600 var(--fs-md) var(--font-head); cursor: pointer; }
+.xSheetHead button::before { content: ''; width: 6px; height: 6px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.xSheetHead button[aria-expanded="true"]::before { transform: rotate(45deg); }
+.xSheetHead small { margin-left: auto; }
+.xWarn .warn { margin: var(--sp-1) 0; }
+/* A sheet's three parts: cutting stands out, set up and drawings sit back. */
+.xSection > * { border-top: 1px solid var(--line); padding-top: var(--sp-3); }
+.xSection small { margin-left: var(--sp-2); }
+.xSectionName { font: 700 var(--fs-sm) var(--font-head); text-transform: uppercase; letter-spacing: 0.07em; }
+.xSection.x-cut > * { background: color-mix(in srgb, var(--accent) 14%, transparent); border-top: 2px solid var(--accent); }
+.xSection.x-setup > *, .xSection.x-draw > * { color: var(--muted); }
+.exportTable .xSection > th { vertical-align: middle; }
+.xGroup th { font-weight: 600; }
+.xGroup small { margin-left: var(--sp-2); }
+.xGroup th, .xFile .xName { padding-left: var(--sp-4); }
+.xFile.x-cut .xName { font-weight: 600; }
+.xFile.x-setup > td, .xFile.x-draw > td { color: var(--muted); }
+.xFile:hover { background: var(--bg); }
 .exportWarnCount { padding: 1px 8px; border: 1px solid var(--accent); border-radius: 999px; font-size: var(--fs-xs); white-space: nowrap; }
-.exportRun { display: flex; flex-direction: row; align-items: flex-start; gap: var(--sp-2); margin: 0; padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); color: var(--ink); font-size: var(--fs-sm); cursor: pointer; }
+.exportFoot { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) var(--sp-4); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); background: var(--panel); }
+.exportRun { display: flex; flex-direction: row; align-items: flex-start; gap: var(--sp-2); color: var(--ink); font-size: var(--fs-sm); cursor: pointer; }
 .exportRun span { display: grid; }
-.exportNotes { display: grid; gap: 2px; justify-items: start; min-width: 0; }
+.exportRun small { color: var(--muted); font-size: var(--fs-xs); }
+.exportGo { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-3); margin-left: auto; }
+.exportNotes { display: grid; gap: 2px; justify-items: end; text-align: right; }
 .exportWarnings { font-size: var(--fs-sm); }
 .exportWarnings[hidden] { display: none; }
+/* Narrow: each file becomes a block beside its tick, with the columns stacked and labelled. */
+@container (max-width: 640px) {
+  .exportTable, .exportTable tbody { display: block; }
+  .exportTable thead { display: none; }
+  .exportTable tr { display: grid; grid-template-columns: 40px minmax(0, 1fr); }
+  .exportTable tr[hidden] { display: none; }
+  .exportTable .xTick { width: auto; }
+  .exportTable tr > :not(.xTick) { grid-column: 2; }
+  .xFile > td { padding-top: 1px; padding-bottom: 1px; }
+  .xFile { padding: var(--sp-1) 0; }
+  .xFile > .xTick { grid-row: 1 / span 4; }
+  .xSection small { display: block; margin-left: 0; }
+  .xGroup > th, .xFile > .xName { padding-left: var(--sp-2); }
+  .xFile > [data-label]::before { content: attr(data-label) ': '; color: var(--muted); }
+  .xFile > [data-empty] { display: none; }
+  .xSheet > * { grid-row: 1; }
+  .xSheet { background: var(--bg); }
+}
+/* Phone: the page scrolls, so the table and its foot run on with it. */
+@media (max-width: 760px) { #exportPane, .exportScroll { overflow: visible; } }
 
-/* Visualize sidebar: the G-code files in run order, on a rail that fills in as they run. */
+/* Simulate sidebar: the G-code files in run order, on a rail that fills in as they run. */
 .run h3 { margin: var(--sp-2) 0 0; font-size: var(--fs-sm); }
 .run ol { list-style: none; margin: 0; padding: 0; }
 .run button { position: relative; display: flex; align-items: flex-start; gap: var(--sp-2); width: 100%; min-height: 0; padding: 6px var(--sp-2) 6px 0; border: 0; border-radius: var(--r-ctl); background: none; color: var(--ink); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; }
@@ -675,7 +711,7 @@ svg.wand .spark { fill: currentColor; stroke: none; }
 .runCode code { font: inherit; overflow: hidden; text-overflow: ellipsis; }
 .runCode .on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--ink); }
 
-/* The Visualize timeline: its bar is drawn behind a see-through slider, so stretches can be red. */
+/* The Simulate timeline: its bar is drawn behind a see-through slider, so stretches can be red. */
 #scrub { position: relative; appearance: none; -webkit-appearance: none; height: 20px; margin: 0; background: none; cursor: pointer; }
 #scrub::-webkit-slider-runnable-track { height: 16px; background: none; }
 #scrub::-moz-range-track { height: 16px; background: none; }
