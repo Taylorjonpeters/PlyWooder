@@ -1,4 +1,4 @@
-import type { CamSettings } from './cam';
+import { activePoint, type CamSettings } from './cam';
 import { fmtRun, sideKey, supportShortfall, type CamSheetRef, type ExportItem } from './gcodeExport';
 import { CORNER_NAME, FLIP_NAME, pinLength, zeroCorner, type SideJob } from './twoSided';
 
@@ -29,6 +29,8 @@ export function runSections({ ref, sides, picked, all }: RunSheetInput, cfg: Cam
   const out: RunSection[] = [];
   const run = (it: ExportItem): RunStep => ({ text: 'Run', file: it.fileName, seconds: it.seconds });
   let zeroed = false;
+  const point = activePoint(cfg);
+  const machineZero = "X0 Y0 is the centre of the table. Leave it there: don't zero X or Y on the stock.";
   let last: string | undefined;
   // The GORDIX can't set its router's speed. The dial rides on the machine, so any change has to come before it moves.
   let speed: number | undefined;
@@ -45,8 +47,8 @@ export function runSections({ ref, sides, picked, all }: RunSheetInput, cfg: Cam
   if (table) {
     out.push({ title: 'Table', steps: [
       ...setSpeed(table.bit),
-      { text: `Clear the table, with no stock on it. Load the ${table.bit}.` },
-      { text: `Zero X and Y at the ${cfg.origin === 'center' ? 'centre' : `${zero(sides[0])} corner`} of where the stock will lie. Zero Z on the bare table.` },
+      { text: `Clear the table, with no stock ${point ? 'or corner square ' : ''}on it. Load the ${table.bit}.` },
+      { text: point ? `${machineZero} Zero Z on the bare table.` : `Zero X and Y at the ${cfg.origin === 'center' ? 'centre' : `${zero(sides[0])} corner`} of where the stock will lie. Zero Z on the bare table.` },
       run(table),
       { text: `Don't zero X or Y again until side B is done.${cfg.machine === 'gordix' ? ' Leave the GORDIX switched on too: it loses its position when the power goes off.' : ''}`, care: true },
     ] });
@@ -66,6 +68,8 @@ export function runSections({ ref, sides, picked, all }: RunSheetInput, cfg: Cam
       zeroed = true;
     }
     if (b) {
+      // Stock bigger than the sheet hangs over the other way once it is turned, onto the square.
+      if (point) steps.push({ text: 'Lift the corner square and its dowels off the table.', care: true });
       steps.push({ text: `Turn the stock over ${FLIP_NAME[s.info!.flip]}.` });
       if (pins) {
         const { max, shop } = pinLength(s.job.stock, cfg);
@@ -78,7 +82,7 @@ export function runSections({ ref, sides, picked, all }: RunSheetInput, cfg: Cam
           : { text: `Zero X and Y again, at the datum corner (${datum}).`, care: true });
       }
     } else if (!zeroed) {
-      steps.push({ text: `Zero X and Y at the ${cfg.origin === 'center' ? 'centre' : `${zero(s)} corner`} of where the stock will lie.` });
+      steps.push(point ? { text: machineZero, care: true } : { text: `Zero X and Y at the ${cfg.origin === 'center' ? 'centre' : `${zero(s)} corner`} of where the stock will lie.` });
     }
     zeroed = true;
 
@@ -86,7 +90,11 @@ export function runSections({ ref, sides, picked, all }: RunSheetInput, cfg: Cam
       steps.push({ text: 'Fit a pen instead of the bit. Zero Z with its tip just touching the surface the stock will lie on.' }, run(it), { text: 'Take the pen out.' });
       last = undefined;
     }
-    if (!b) {
+    if (!b && point) {
+      steps.push({ text: `If the GORDIX has been switched off since zero point ${point.id} was drilled, run its check file first: the bit must stop over the middle of the peg hole.`, care: true });
+      steps.push({ text: `Stand the corner square on its two dowels at zero point ${point.id}.` });
+      steps.push({ text: `Push the stock's square corner into it and fix the stock down.${s.info ? ' Mark that corner: it is the datum corner.' : ''}${pins ? ' Leave the alignment pins out.' : ''}` });
+    } else if (!b) {
       steps.push({ text: pins ? 'Lay the stock over the pin holes and fix it down. Leave the pins out.'
         : `Lay the stock down${pen.length ? ' on the pen lines' : ''}${bounds.length ? '.' : ' and fix it down.'}${s.info ? ` Mark its ${datum} corner: that is the datum corner.` : ''}` });
     } else if (!pins && !bounds.length) steps.push({ text: 'Fix the stock down.' });
@@ -104,7 +112,7 @@ export function runSections({ ref, sides, picked, all }: RunSheetInput, cfg: Cam
     };
     for (const it of bounds) {
       load(all.find((x) => x.kind === 'cut' && x.side === k && x.bit !== 'laser')?.bit);
-      steps.push(run(it), { text: pins ? `Check that the bit stopped over the stock's ${datum} corner.` : `Line the stock's ${datum ?? 'lower-left'} corner up under the bit, then fix the stock down.` });
+      steps.push(run(it), { text: pins || (point && !b) ? `Check that the bit stopped over the stock's ${datum ?? 'lower-left'} corner.` : `Line the stock's ${datum ?? 'lower-left'} corner up under the bit, then fix the stock down.` });
     }
     for (const it of air) { load(it.bit); steps.push({ ...run(it), text: 'Rehearse in the air: run' }); }
     for (const it of cut) { load(it.bit); steps.push(run(it)); }

@@ -10,9 +10,11 @@ import { throughCuts, type ThroughCut, type ThroughPlan } from './through';
 import type { NestRequest, SuggestJob } from './nest.worker';
 import type { SuggestResult } from './suggest';
 import { toDxf, toSvg, type DxfSheet } from './dxf';
-import { CAM_DEFAULTS, DEFAULT_LIBRARY, DEFAULT_TOOLS, MACHINE_LABELS, STUDIO_TABLES, currentTable, parseTableCfg, gordixFit, stockSupport, type CamSettings } from './cam';
+import { activePoint, largestSheet, tablePoints, CAM_DEFAULTS, DEFAULT_LIBRARY, DEFAULT_TOOLS, MACHINE_LABELS, STUDIO_TABLES, currentTable, parseTableCfg, gordixFit, stockKey, stockSupport, type CamSettings } from './cam';
 import { CamWorkspace, type CamSheetRef } from './camView';
-import { FLIP_NAME, pinLength, planSides } from './twoSided';
+import { FLIP_NAME, datumOf, pinLength, planSides } from './twoSided';
+import { originPoint } from './gcode';
+import { openZeroPoints } from './zeroPointsView';
 import { initTips } from './tip';
 import { setPlayState } from './icons';
 import { exportGroups } from './gcodeExport';
@@ -87,6 +89,7 @@ function camSettings(saved?: Partial<CamSettings>): CamSettings {
   return {
     ...CAM_DEFAULTS, ...saved, airCut: 0, airLift, tools: tools.map((t) => ({ ...t })), stockActual: { ...saved?.stockActual },
     tables: (saved?.tables ?? []).map((t) => ({ ...t })),
+    zeroPoints: Object.fromEntries(Object.entries(saved?.zeroPoints ?? {}).map(([id, points]) => [id, points.map((p) => ({ ...p }))])),
     library: saved?.library?.bits
       ? { folders: [...(saved.library.folders ?? [])], bits: saved.library.bits.map((b) => ({ ...b })) }
       : DEFAULT_LIBRARY(),
@@ -226,7 +229,10 @@ async function loadSource(src: ProjectSource) {
 /** Open a saved or autosaved project: its settings, file, part choices, layout and tab. */
 async function applyProject(p: Project) {
   if (p.settings) {
+    // Zero points are holes in this workshop's tables, so an older project must not move them.
+    const { zeroPoints } = state.settings.cam;
     Object.assign(state.settings, mergeSettings(p.settings));
+    Object.assign(state.settings.cam.zeroPoints, zeroPoints);
     saveSettings();
   }
   await loadSource(p.source);
@@ -691,6 +697,12 @@ function syncWorkflow() {
   $('cncTableRow').hidden = !gordix;
   $('gordixEdgeHint').hidden = !gordix;
   $('cncTableBtns').hidden = !gordix;
+  $('cncZeroRow').hidden = $('cncZeroSetup').hidden = !gordix || c.origin !== 'center';
+  $('cncZero').innerHTML = `<option value="0">Table centre</option>` + tablePoints(c).map((p) => {
+    const most = largestSheet(c, p);
+    return `<option value="${p.id}">${p.id}: up to ${fmtLen(most.w, s.units, false)} × ${fmtLen(most.h, s.units)}${p.drilled ? '' : ' · not drilled'}</option>`;
+  }).join('');
+  $<HTMLSelectElement>('cncZero').value = String(activePoint(c)?.id ?? 0);
   $<HTMLButtonElement>('cncResetTables').disabled = !c.tablesFile;
   $('cncLoadTables').dataset.tip = c.tablesFile ? `Tables from ${c.tablesFile}` : "Exported from GORDIX Studio's table setup page";
   $('cncTable').innerHTML = (c.tables.length ? c.tables : STUDIO_TABLES).map((t) => {
@@ -698,7 +710,7 @@ function syncWorkflow() {
     return `<option value="${t.id}">${t.id}: ${Math.round(t.S)} × ${Math.round(t.W)} mm · cuts ${f.x * 2} × ${f.y * 2} mm</option>`;
   }).join('');
   $<HTMLSelectElement>('cncTable').value = String(currentTable(c).id);
-  const area = gordix ? gordixFit(currentTable(c)) : null;
+  const area = gordix ? sheetFit(c) : null;
   const useArea = $<HTMLButtonElement>('cncUseTable');
   useArea.hidden = !area;
   if (area) {
@@ -724,10 +736,10 @@ function syncWorkflow() {
   $<HTMLButtonElement>('cncSuggest').disabled = suggesting || !state.parts.length;
   $('cncSuggestEmpty').hidden = !!state.parts.length;
   const { w, h } = cncSheetSize();
-  const fit = gordix ? gordixFit(currentTable(c)) : null;
+  const fit = gordix ? sheetFit(c) : null;
   const fits = (a: number, b: number) => !fit || (a <= fit.x * 2 + 0.5 && b <= fit.y * 2 + 0.5);
   $('cncHint').innerHTML = `${fmtLen(w, s.units, false)} × ${fmtLen(h, s.units)} sheet`
-    + (fits(w, h) ? '' : ` <b class="warnText">· bigger than the ${fit!.x * 2} × ${fit!.y * 2} mm it reaches${fits(h, w) ? '. Swap X and Y to fit' : ''}</b>`);
+    + (fits(w, h) ? '' : ` <b class="warnText">· bigger than the ${fit!.x * 2} × ${fit!.y * 2} mm it reaches${activePoint(c) ? ` from zero point ${activePoint(c)!.id}` : ''}${fits(h, w) ? '. Swap X and Y to fit' : ''}</b>`);
 }
 
 /** Open or close the Suggest size box. Only one sizing chip shows as selected at a time. */
@@ -736,6 +748,12 @@ function setSuggestOpen(open: boolean) {
   $('cncSuggestToggle').setAttribute('aria-expanded', String(open));
   $('cncSuggestToggle').classList.toggle('on', open);
   syncControls();
+}
+
+/** Half the biggest sheet the table takes, along each axis, for where the stock goes on it. */
+function sheetFit(c: CamSettings) {
+  const { w, h } = largestSheet(c);
+  return { x: w / 2, y: h / 2, longY: h > w };
 }
 
 /** The CNC section edits the same machine, table and bit settings as the G-code tab. */
@@ -758,6 +776,13 @@ function bindCnc() {
     changed();
   });
   $<HTMLSelectElement>('cncTable').addEventListener('change', (e) => { s.cam.tableId = Number((e.target as HTMLSelectElement).value); changed(); });
+  $<HTMLSelectElement>('cncZero').addEventListener('change', (e) => { s.cam.zeroPoint = Number((e.target as HTMLSelectElement).value); changed(); });
+  $('cncZeroSetup').addEventListener('click', () => openZeroPoints({
+    settings: () => s.cam,
+    stock: () => Math.min(...(shownGroups().length ? shownGroups().map((g) => s.cam.stockActual[stockKey(g.thickness)] || g.thickness) : [18])),
+    changed,
+    download: (f) => saveFiles([{ ...f, type: 'text/plain' }]),
+  }));
   $('cncLoadTables').addEventListener('click', () => $<HTMLInputElement>('cncTableFile').click());
   $<HTMLInputElement>('cncTableFile').addEventListener('change', async (e) => {
     const input = e.target as HTMLInputElement;
@@ -781,7 +806,7 @@ function bindCnc() {
   });
   $('cncUseTable').addEventListener('click', () => {
     setSuggestOpen(false);
-    const f = gordixFit(currentTable(s.cam));
+    const f = sheetFit(s.cam);
     s.cnc.sheetW = f.x * 2;
     s.cnc.sheetH = f.y * 2;
     changed();
@@ -816,7 +841,7 @@ function suggestSize() {
   if (!groups.length || suggesting) return;
   const [sw, sh] = s.cnc.stock.split('x').map(Number);
   let maxW = Math.max(sw, sh), maxH = Math.min(sw, sh);
-  const fit = s.cam.machine === 'gordix' ? gordixFit(currentTable(s.cam)) : null;
+  const fit = s.cam.machine === 'gordix' ? sheetFit(s.cam) : null;
   // The search runs with the long side across. On a table that reaches further along Y, the result
   // is stood upright so its long side runs along the machine's Y.
   const upright = !!fit?.longY;
@@ -1369,7 +1394,7 @@ function updateMachining() {
   const support = stockSupport(ref.sheet, c);
   view3d.setMachining({
     support,
-    w, h, t: a.job.stock, flip: c.flip, datum: c.datum, sides: [a.job.files, b.job.files],
+    w, h, t: a.job.stock, flip: c.flip, datum: datumOf(c), centre: originPoint({ ...c, origin: 'center' }, w, h), sides: [a.job.files, b.job.files],
     pins: a.info?.pins && a.table && { at: a.info.pins, diameter: c.pinDiameter, depth: c.pinDepth, length: pinLength(a.job.stock, c).shop ?? pinLength(a.job.stock, c).max, table: a.table.file },
     // The belts run to the table's corners; another machine has none, so stand them clear of the sheet.
     anchors: c.machine === 'gordix'

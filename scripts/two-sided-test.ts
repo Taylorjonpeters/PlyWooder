@@ -252,7 +252,7 @@ console.log('Visualize follows the G-code');
   const fileOf = ([side, i]: [SimSide, number]) => (side === 2 ? sides[0].table!.file : sides[side].job.files[i]);
   const sim = new CutSim({
     w: sheet.w, h: sheet.h, t: 18, flip: cfg.flip, datum: cfg.datum, sides: [sides[0].job.files, sides[1].job.files],
-    pins: { at: sides[0].info!.pins!, diameter: 8, length: 25, depth: 10, table: sides[0].table!.file }, anchors: { x: 400, y: 300 },
+    pins: { at: sides[0].info!.pins!, diameter: 8, length: 25, depth: 10, table: sides[0].table!.file }, anchors: { x: 400, y: 300 }, centre: { x: 300, y: 200 },
   });
   const played = files.filter((f) => fileOf(f).kind === 'router');
   test('the job has a laser file and a side with several bits, or this proves little', () => {
@@ -290,7 +290,7 @@ console.log('Visualize follows the G-code');
     const support = { x: 120, y: 90 };
     const make = (s: typeof support | null) => new CutSim({
       w: sheet.w, h: sheet.h, t: 18, flip: cfg.flip, datum: cfg.datum, sides: [sides[0].job.files, sides[1].job.files], support: s,
-      pins: { at: sides[0].info!.pins!, diameter: 8, length: 25, depth: 10, table: sides[0].table!.file }, anchors: { x: 400, y: 300 },
+      pins: { at: sides[0].info!.pins!, diameter: 8, length: 25, depth: 10, table: sides[0].table!.file }, anchors: { x: 400, y: 300 }, centre: { x: 300, y: 200 },
     });
     const risky = make(support), zones = risky.riskZones;
     expect(make(null).riskZones.length === 0, 'zones without a limit');
