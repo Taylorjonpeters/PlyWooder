@@ -7,7 +7,7 @@
  */
 import ClipperLib from 'clipper-lib';
 import { cutNetwork } from './cutpaths';
-import { type BBox, type Poly, type Region, type Xform, applyXform, bbox, offsetRegions } from './geom';
+import { type BBox, type Poly, type Pt, type Region, type Xform, applyXform, area, bbox, offsetRegions, subtract, thinPath } from './geom';
 import type { MaterialGroup } from './layout';
 import { gapOf, type NestItem, type NestSettings, type Placement, type RotationRule, type SheetLayout } from './nest';
 
@@ -16,12 +16,13 @@ export const FIT_TOL = 0.05;
 
 /**
  * `keys` is the part at fault, or both parts of a pair. 'gap' is closer than the bit or blade is
- * wide, so cutting one part cuts into the other; 'tight' only eats into the extra safety gap.
+ * wide, so cutting one part cuts into the other. One bit apart is fine: the two cuts are then one.
+ * By hand the extra safety gap is the user's to use up, so it isn't checked.
  */
-export type SheetProblem = { kind: 'overlap' | 'gap' | 'tight' | 'edge' | 'off' | 'grain'; keys: string[] };
+export type SheetProblem = { kind: 'overlap' | 'gap' | 'edge' | 'off' | 'grain'; keys: string[] };
 export type Problem = SheetProblem & { gi: number; si: number };
 /** Whether a problem would spoil a part or the cut. The rest are worth a warning, no more. */
-export const blocks = (p: SheetProblem) => p.kind !== 'tight' && p.kind !== 'grain';
+export const blocks = (p: SheetProblem) => p.kind !== 'grain';
 
 type Items = Map<string, NestItem>;
 export const itemsOf = (g: MaterialGroup): Items => new Map(g.items.map((it) => [it.key, it]));
@@ -62,8 +63,8 @@ function commonArea(a: Poly[], b: Poly[]): number {
   return Math.abs(out.reduce((sum, p) => sum + ClipperLib.Clipper.Area(p), 0)) / 1e6;
 }
 
-/** What is wrong with one part where it is, against the sheet and the other parts on it. */
-export function checkPart(pl: Placement, others: Placement[], items: Items, s: NestSettings): SheetProblem[] {
+/** What is wrong with one part where it is, against the sheet and the other parts on it, which must be `gap` away. */
+export function checkPart(pl: Placement, others: Placement[], items: Items, s: NestSettings, gap = s.kerf): SheetProblem[] {
   const it = items.get(pl.key)!;
   const out: SheetProblem[] = [];
   const box = placedBox(it, pl.xform, s);
@@ -74,13 +75,12 @@ export function checkPart(pl: Placement, others: Placement[], items: Items, s: N
   for (const o of others) {
     if (o.key === pl.key) continue;
     const oi = items.get(o.key)!;
-    if (!boxesMeet(box, placedBox(oi, o.xform, s), gapOf(s))) continue;
+    if (!boxesMeet(box, placedBox(oi, o.xform, s), gap)) continue;
     const theirs = polysOf(shapeOf(oi, s)).map((p) => applyXform(p, o.xform));
-    const within = (gap: number) => commonArea(grown(it, s, gap).map((p) => applyXform(p, pl.xform)), theirs) >= 1e-4;
-    if (!within(gapOf(s))) continue;
+    if (commonArea(grown(it, s, gap).map((p) => applyXform(p, pl.xform)), theirs) < 1e-4) continue;
     // Touching edges share only slivers of rounding, so an overlap has to be worth more than that.
     const mine = polysOf(shapeOf(it, s)).map((p) => applyXform(p, pl.xform));
-    out.push({ kind: commonArea(mine, theirs) > 1 ? 'overlap' : within(s.kerf) ? 'gap' : 'tight', keys: [pl.key, o.key] });
+    out.push({ kind: commonArea(mine, theirs) > 1 ? 'overlap' : 'gap', keys: [pl.key, o.key] });
   }
   return out;
 }
@@ -178,8 +178,8 @@ export function turned(it: NestItem, x: Xform, s: NestSettings, dir: 1 | -1): Xf
 }
 
 /**
- * Pull a dragged part onto a nearby line: the edge margin, exactly one gap from a neighbour, or
- * flush with a neighbour's edge. Each axis moves by at most `reach` mm.
+ * Pull a dragged part onto a nearby line: the edge margin, exactly one bit or one full gap from a
+ * neighbour, or flush with a neighbour's edge. Each axis moves by at most `reach` mm.
  */
 export function snapped(it: NestItem, x: Xform, others: Placement[], items: Items, s: NestSettings, reach: number): Xform {
   const b = placedBox(it, x, s), gap = gapOf(s), m = s.edgeMargin;
@@ -188,8 +188,12 @@ export function snapped(it: NestItem, x: Xform, others: Placement[], items: Item
     if (o.key === it.key) continue;
     const q = placedBox(items.get(o.key)!, o.xform, s);
     if (!boxesMeet(b, q, gap + reach)) continue;
-    dx.push(q.maxX + gap - b.minX, q.minX - gap - b.maxX, q.minX - b.minX, q.maxX - b.maxX);
-    dy.push(q.maxY + gap - b.minY, q.minY - gap - b.maxY, q.minY - b.minY, q.maxY - b.maxY);
+    for (const g of [s.kerf, gap]) {
+      dx.push(q.maxX + g - b.minX, q.minX - g - b.maxX);
+      dy.push(q.maxY + g - b.minY, q.minY - g - b.maxY);
+    }
+    dx.push(q.minX - b.minX, q.maxX - b.maxX);
+    dy.push(q.minY - b.minY, q.maxY - b.maxY);
   }
   const least = (ds: number[]) => ds.reduce((best, d) => (Math.abs(d) <= reach && Math.abs(d) < Math.abs(best) ? d : best), Infinity);
   const or0 = (d: number) => (Number.isFinite(d) ? d : 0);
@@ -197,11 +201,12 @@ export function snapped(it: NestItem, x: Xform, others: Placement[], items: Item
 }
 
 /**
- * Where a part fits on a sheet at its present turn: where it already is if that's clear, else the
- * lowest, leftmost clear spot against the margins or its neighbours. Null when there is none.
+ * Where a part fits on a sheet at its present turn with the full gap around it: where it already is
+ * if that's clear, else the lowest, leftmost clear spot against the margins or its neighbours. Null
+ * when there is none.
  */
 export function clearSpot(it: NestItem, x: Xform, others: Placement[], items: Items, s: NestSettings): Xform | null {
-  const ok = (t: Xform) => !checkPart({ key: it.key, partId: it.partId, xform: t }, others, items, s).some((p) => p.kind !== 'grain');
+  const ok = (t: Xform) => !checkPart({ key: it.key, partId: it.partId, xform: t }, others, items, s, gapOf(s)).some(blocks);
   if (ok(x)) return x;
   const b = placedBox(it, x, s), gap = gapOf(s), m = s.edgeMargin;
   const boxes = others.filter((o) => o.key !== it.key).map((o) => placedBox(items.get(o.key)!, o.xform, s));
@@ -212,6 +217,149 @@ export function clearSpot(it: NestItem, x: Xform, others: Placement[], items: It
     if (ok(t)) return t;
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Keeping parts apart. For one part at one turn, every place its origin may go on a sheet is worked
+// out as a region; a drag then goes to the nearest point of it, so the part slides along its
+// neighbours and hops over them, but never comes closer than the bit is wide.
+// ---------------------------------------------------------------------------
+
+/** Contact is drawn this much loose, mm, so a slot exactly as wide as the part doesn't vanish. Well inside FIT_TOL. */
+const SLACK = 0.02;
+/** Most edge pairs to sweep for two shapes; past it their curves are simplified, erring on the far side. */
+const MAX_PAIRS = 3000;
+
+const thinned = (p: Poly, tol: number): Poly => { const q = thinPath([...p, p[0]], tol).slice(0, -1); return q.length >= 3 ? q : p; };
+const isConvex = (p: Poly) => p.every((a, i) => {
+  const b = p[(i + 1) % p.length], c = p[(i + 2) % p.length];
+  return (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) >= -1e-9;
+});
+
+/** Every sum of a point of `a` and a point of `b`: for convex shapes, their edges in order of direction. */
+function convexSum(a: Poly, b: Poly): Poly {
+  const fromLowest = (p: Poly) => {
+    let k = 0;
+    p.forEach((q, i) => { if (q.y < p[k].y || (q.y === p[k].y && q.x < p[k].x)) k = i; });
+    return [...p.slice(k), ...p.slice(0, k)];
+  };
+  const p = fromLowest(a), q = fromLowest(b), out: Poly = [];
+  for (let i = 0, j = 0; i < p.length || j < q.length;) {
+    const u = p[i % p.length], v = q[j % q.length];
+    out.push({ x: u.x + v.x, y: u.y + v.y });
+    const un = p[(i + 1) % p.length], vn = q[(j + 1) % q.length];
+    const turn = (un.x - u.x) * (vn.y - v.y) - (un.y - u.y) * (vn.x - v.x);
+    if (j >= q.length || (i < p.length && turn > 0)) i++;
+    else if (i >= p.length || turn < 0) j++;
+    else { i++; j++; }
+  }
+  return out;
+}
+
+/** The same for any two regions: every edge swept along every edge, and each region set on the other. */
+function regionSum(a: Region, b: Region): Poly[] {
+  if (!a.holes.length && !b.holes.length && isConvex(a.outer) && isConvex(b.outer)) return [convexSum(a.outer, b.outer)];
+  const out: Poly[] = [];
+  const shift = (p: Poly, by: Pt) => p.map((q) => ({ x: q.x + by.x, y: q.y + by.y }));
+  out.push(...polysOf([a]).map((p) => shift(p, b.outer[0])), ...polysOf([b]).map((p) => shift(p, a.outer[0])));
+  for (const p of polysOf([a])) for (const q of polysOf([b])) {
+    for (let i = 0; i < p.length; i++) for (let j = 0; j < q.length; j++) {
+      const u = p[i], un = p[(i + 1) % p.length], v = q[j], vn = q[(j + 1) % q.length];
+      const quad = [{ x: u.x + v.x, y: u.y + v.y }, { x: un.x + v.x, y: un.y + v.y }, { x: un.x + vn.x, y: un.y + vn.y }, { x: u.x + vn.x, y: u.y + vn.y }];
+      out.push(area(quad) < 0 ? quad.reverse() : quad);
+    }
+  }
+  return out;
+}
+
+/** The places a part's origin (tx, ty) may go, at one turn, beside these other parts. */
+export type Room = { rot: number; free: Region[] };
+
+export function roomFor(it: NestItem, rot: number, others: Placement[], items: Items, s: NestSettings): Room {
+  const b = placedBox(it, { rot, tx: 0, ty: 0 }, s), m = s.edgeMargin - SLACK;
+  const x0 = m - b.minX, x1 = s.sheetW - m - b.maxX, y0 = m - b.minY, y1 = s.sheetH - m - b.maxY;
+  if (x1 <= x0 || y1 <= y0) return { rot, free: [] };
+  // The part turned half round about its origin: set on a neighbour, it covers the origins that would hit it.
+  const turnRound = (r: Region, tol: number): Region => {
+    const f = (p: Poly) => thinned(applyXform(p, { rot: rot + Math.PI, tx: 0, ty: 0 }), tol);
+    return { outer: f(r.outer), holes: r.holes.map(f) };
+  };
+  const taken: Poly[] = [];
+  for (const o of others) {
+    if (o.key === it.key) continue;
+    const oi = items.get(o.key)!;
+    for (let tol = 0.01; ; tol *= 2) {
+      const mine = shapeOf(it, s).map((r) => turnRound(r, tol));
+      // Simplified curves cut corners, so past the finest setting stand off by as much again.
+      const by = Math.max(0, s.kerf - SLACK + (tol > 0.01 ? 2 * tol : 0));
+      // Taken from nothing: sorts the outlines into regions with their openings kept.
+      const theirs = subtract(offsetRegions(shapeOf(oi, s), by).map((p) => applyXform(p, o.xform)), [])
+        .map((r) => ({ outer: thinned(r.outer, tol), holes: r.holes.map((h) => thinned(h, tol)) }));
+      const n = (rs: Region[]) => polysOf(rs).reduce((sum, p) => sum + p.length, 0);
+      const simple = [...mine, ...theirs].every((r) => !r.holes.length && isConvex(r.outer));
+      if (!simple && n(mine) * n(theirs) > MAX_PAIRS && tol < 1) continue;
+      for (const p of mine) for (const q of theirs) taken.push(...regionSum(p, q));
+      break;
+    }
+  }
+  return { rot, free: subtract([[{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }]], taken) };
+}
+
+/** The allowed place nearest to `x`, or null when the part doesn't fit on the sheet at this turn. */
+export function nearestIn(room: Room, x: Xform): Xform | null {
+  const inside = (p: Poly) => {
+    let odd = false;
+    for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+      if ((p[i].y > x.ty) !== (p[j].y > x.ty) && x.tx < ((p[j].x - p[i].x) * (x.ty - p[i].y)) / (p[j].y - p[i].y) + p[i].x) odd = !odd;
+    }
+    return odd;
+  };
+  if (room.free.some((r) => inside(r.outer) && !r.holes.some(inside))) return x;
+  let best: Xform | null = null, bestD = Infinity;
+  for (const p of polysOf(room.free)) for (let i = 0; i < p.length; i++) {
+    const a = p[i], b = p[(i + 1) % p.length], dx = b.x - a.x, dy = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((x.tx - a.x) * dx + (x.ty - a.y) * dy) / (dx * dx + dy * dy || 1)));
+    const q = { x: a.x + dx * t, y: a.y + dy * t }, d = Math.hypot(q.x - x.tx, q.y - x.ty);
+    if (d < bestD) { bestD = d; best = { rot: x.rot, tx: q.x, ty: q.y }; }
+  }
+  return best;
+}
+
+/**
+ * Where a part goes when it is asked to go to `x`: there, snapped to a nearby line within `reach`,
+ * or as near as it may. Null when it doesn't fit on the sheet at all.
+ */
+export function settle(it: NestItem, x: Xform, room: Room, others: Placement[], items: Items, s: NestSettings, reach = 0): Xform | null {
+  const ok = (t: Xform) => !checkPart({ key: it.key, partId: it.partId, xform: t }, others, items, s).some(blocks);
+  const want = reach > 0 ? snapped(it, x, others, items, s, reach) : x;
+  if (ok(want)) return want;
+  const near = nearestIn(room, x);
+  if (!near) return null;
+  // Resting against something: take up the slack by stepping back off it, then snap, so that
+  // straight edges end up exactly one bit apart. A slot too tight for the step still snaps.
+  const d = Math.hypot(near.tx - x.tx, near.ty - x.ty) || 1;
+  const back = { ...near, tx: near.tx + ((near.tx - x.tx) / d) * SLACK, ty: near.ty + ((near.ty - x.ty) / d) * SLACK };
+  const rest = ok(back) ? back : near;
+  for (const r of [Math.max(reach, 0.5), 0.5]) {
+    const exact = snapped(it, rest, others, items, s, r);
+    if (ok(exact)) return exact;
+  }
+  return ok(rest) ? rest : null;
+}
+
+/** Move a part straight by (dx, dy), stopping where it meets something. */
+export function slide(it: NestItem, x: Xform, dx: number, dy: number, others: Placement[], items: Items, s: NestSettings): Xform {
+  const at = (f: number): Xform => ({ rot: x.rot, tx: x.tx + dx * f, ty: x.ty + dy * f });
+  const ok = (t: Xform) => !checkPart({ key: it.key, partId: it.partId, xform: t }, others, items, s).some(blocks);
+  if (ok(at(1))) return at(1);
+  // Already in the way of something, after a settings change say: go to the nearest place that isn't.
+  if (!ok(x)) return settle(it, at(1), roomFor(it, x.rot, others, items, s), others, items, s) ?? x;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (ok(at(mid))) lo = mid; else hi = mid; }
+  // The checks allow FIT_TOL; end on the exact line instead when there is one, moving only this way.
+  const end = at(lo), exact = snapped(it, end, others, items, s, 0.1);
+  const along = dx ? { ...end, tx: exact.tx } : { ...end, ty: exact.ty };
+  return ok(along) ? along : end;
 }
 
 // ---------------------------------------------------------------------------

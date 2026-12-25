@@ -4,9 +4,10 @@ import { CAM_DEFAULTS, planSheet } from '../src/cam';
 import { applyXform, bbox, type Region, type Xform } from '../src/geom';
 import { placedShapes, type MaterialGroup } from '../src/layout';
 import {
-  blocks, checkGroups, checkPart, clearSpot, deriveGroups, findPlacement, itemsOf, placePart, placedBox, restoreGroups, saveGroups, snapped, turned,
+  blocks, checkGroups, checkPart, clearSpot, deriveGroups, findPlacement, itemsOf, placePart, placedBox, restoreGroups, roomFor,
+  saveGroups, settle, slide, snapped, turned,
 } from '../src/manualLayout';
-import { nest, type NestItem, type NestSettings } from '../src/nest';
+import { nest, type NestItem, type NestSettings, type Placement } from '../src/nest';
 import type { Part } from '../src/parts';
 
 let failed = 0;
@@ -39,10 +40,10 @@ console.log('Checks');
 check(kinds(start) === '', 'a clear layout has no problems');
 const blockAt = (x: Xform, set = s) => kinds(placePart(start, block.key, 0, x, set), set);
 check(blockAt(at(318, 10)) === '', 'exactly the gap (8 mm) apart is allowed');
-check(blockAt(at(317.5, 10)) === 'tight', 'half a millimetre under the gap eats into the safety gap');
+check(blockAt(at(317.5, 10)) === '', 'closer than the full gap is fine by hand');
+check(blockAt(at(316, 10)) === '', 'exactly one bit apart is fine: the cuts lie on each other');
 check(blockAt(at(315.5, 10)) === 'gap', 'closer than the bit is wide is a gap problem');
 check(blockAt(at(315.5, 10), { ...s, shareCuts: true }) === 'gap', 'also with shared cuts');
-check(!blocks({ kind: 'tight', keys: [] }) && blocks({ kind: 'gap', keys: [] }), 'only the second stops the export');
 check(blockAt(at(310, 100)) === 'gap', 'exactly touching is a gap problem, not an overlap');
 check(blockAt(at(290, 10)) === 'overlap', 'overlapping parts are flagged');
 check(blockAt(at(100, 50)) === 'overlap', 'a part wholly inside another is an overlap');
@@ -88,12 +89,62 @@ console.log('Snapping and clear spots');
 const items = itemsOf(start[0]), on0 = start[0].result!.sheets[0].placements;
 const sn = snapped(block, at(321, 13), on0, items, s, 5);
 check(near(sn.tx, 318) && near(sn.ty, 10), 'snaps to exactly one gap from a neighbour and to the margin');
+const sb = snapped(block, at(315, 13), on0, items, s, 5);
+check(near(sb.tx, 316), 'and to exactly one bit');
 check(checkPart({ key: block.key, partId: 1, xform: sn }, on0, items, s).length === 0, 'a snapped part is clear');
 const far = snapped(block, at(700, 400), on0, items, s, 5);
 check(far.tx === 700 && far.ty === 400, 'nothing in reach leaves it alone');
 const spot = clearSpot(block, at(20, 20), on0, items, s)!;
 check(checkPart({ key: block.key, partId: 1, xform: spot }, on0, items, s).length === 0, 'finds a clear spot when the wanted one is taken');
 check(clearSpot(frame, at(10, 10), on0, items, { ...s, sheetW: 420, sheetH: 420 }) === null, 'says so when there is none');
+
+console.log('Keeping parts apart');
+{
+  // Plate at 10..310 x 10..210. Dropping the block on it lands one bit (6 mm) off its nearest side.
+  const go = (it: NestItem, x: Xform, others = on0, set = s) => settle(it, x, roomFor(it, x.rot, others, items, set), others, items, set);
+  const right = go(block, at(290, 100))!;
+  check(near(right.tx, 316) && near(right.ty, 100), 'pushed against a part, it stops exactly one bit away');
+  const top = go(block, at(100, 190))!;
+  check(near(top.tx, 100) && near(top.ty, 216), 'and slides along the nearest side');
+  const wall = go(block, at(700, -500))!;
+  check(near(wall.tx, 700) && near(wall.ty, 10), 'dragged off the sheet, it stops at the edge margin');
+  const onFrame = start[0].result!.sheets[1].placements;
+  const hole = go(block, at(40, 200), onFrame)!;
+  check(near(hole.tx, 66) && near(hole.ty, 200), "it can sit inside another part's opening, one bit from the side");
+  check(go(frame, at(0, 0), on0, { ...s, sheetW: 430, sheetH: 430 }) === null, 'no room at all says so');
+  // A slot exactly as wide as the part plus a bit either side must stay usable.
+  const slot = [{ key: plate.key, partId: 0, xform: at(10, 10) }, { key: frame.key, partId: 2, xform: at(422, 10) }];
+  const inSlot = go(block, at(330, 60), slot)!;
+  check(near(inSlot.tx, 316) && near(inSlot.ty, 60), 'an exact-fit slot can be dropped into');
+  const nudged = slide(block, at(320, 100), -10, 0, on0, items, s);
+  check(near(nudged.tx, 316) && nudged.ty === 100, 'a nudge stops one bit away');
+  check(slide(block, at(316, 100), -1, 0, on0, items, s).tx === 316, 'and goes no further');
+  check(slide(block, at(400, 100), -10, 0, on0, items, s).tx === 390, 'a clear nudge goes the whole way');
+
+  // Random drops among awkward shapes: always allowed, and about as near as a brute-force search finds.
+  const disc = item(3, [{ outer: Array.from({ length: 120 }, (_, i) => ({ x: 90 + 90 * Math.cos((i * Math.PI) / 60), y: 90 + 90 * Math.sin((i * Math.PI) / 60) })), holes: [] }]);
+  const ell = item(4, [{ outer: [{ x: 0, y: 0 }, { x: 250, y: 0 }, { x: 250, y: 70 }, { x: 80, y: 70 }, { x: 80, y: 220 }, { x: 0, y: 220 }], holes: [] }]);
+  const mix = new Map([plate, block, frame, disc, ell].map((i) => [i.key, i]));
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const beside: Placement[] = [[frame, at(30, 40)], [disc, at(480, 80)], [plate, at(720, 60, Math.PI / 12)]].map(([i, x]) => ({ key: (i as NestItem).key, partId: (i as NestItem).partId, xform: x as Xform }));
+  let bad = 0, longer = 0, most = 0;
+  for (const it of [block, ell]) for (const rot of [0, Math.PI / 4]) {
+    const t0 = performance.now(), room = roomFor(it, rot, beside, mix, s);
+    most = Math.max(most, performance.now() - t0);
+    const clear = (x: Xform) => !checkPart({ key: it.key, partId: it.partId, xform: x }, beside, mix, s).some(blocks);
+    for (let n = 0; n < 25; n++) {
+      const want = at(rnd() * 1100, rnd() * 700, rot), got = settle(it, want, room, beside, mix, s);
+      if (!got || !clear(got)) { bad++; continue; }
+      const d = Math.hypot(got.tx - want.tx, got.ty - want.ty);
+      // Is there anything allowed clearly nearer?
+      for (let k = 0; k < 24 && d > 2; k++) if (clear(at(want.tx + (d - 1.5) * Math.cos((k * Math.PI) / 12), want.ty + (d - 1.5) * Math.sin((k * Math.PI) / 12), rot))) { longer++; break; }
+    }
+  }
+  check(!bad, `100 random drops all end up clear${bad ? ` (${bad} didn't)` : ''}`);
+  check(!longer, `and none has a clearly nearer place${longer ? ` (${longer} did)` : ''}`);
+  console.log(`        slowest room worked out in ${most.toFixed(0)} ms`);
+}
 
 console.log('Saving');
 const saved = JSON.parse(JSON.stringify(saveGroups(moved)));
@@ -111,7 +162,6 @@ const many = [plate, frame, ...Array.from({ length: 12 }, (_, i) => item(1, bloc
 const round = item(3, [{ outer: Array.from({ length: 90 }, (_, i) => ({ x: 80 + 80 * Math.cos((i * Math.PI) / 45), y: 80 + 80 * Math.sin((i * Math.PI) / 45) })), holes: [] }]);
 for (const set of [s, { ...s, shareCuts: true }, { ...s, rotation: 'deg45' as const, centerLayout: true }, { ...s, shape: 'hull' as const }, { ...s, mode: 'easy' as const }]) {
   const g: MaterialGroup = { thickness: 18, items: [...many, round], result: nest([...many, round], set) };
-  // The packer can end up a few tenths inside the extra gap, never inside the bit's width.
   const found = checkGroups([g], set).filter(blocks).map((p) => p.kind).join(',');
   check(!found, `the packer's own layout passes (${set.mode}, ${set.shape}, ${set.rotation}, share ${set.shareCuts})${found && `: ${found}`}`);
 }

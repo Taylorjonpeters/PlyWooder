@@ -9,9 +9,9 @@ import type { Xform } from './geom';
 import type { MaterialGroup } from './layout';
 import {
   type Problem, type SheetProblem, blocks, checkGroups, checkPart, clearSpot, deriveGroups, findPlacement, itemsOf, placePart, placedBox,
-  restoreGroups, saveGroups, snapped, turned,
+  type Room, restoreGroups, roomFor, saveGroups, settle, slide, turned,
 } from './manualLayout';
-import type { NestMode, NestSettings } from './nest';
+import type { NestMode, NestSettings, Placement } from './nest';
 import type { Part } from './parts';
 import { fmtLen, toUnits, type Units } from './units';
 
@@ -43,6 +43,8 @@ type Drag = {
   /** Where on the part it was picked up, from the part's own origin, mm. */
   grabX: number; grabY: number; downX: number; downY: number;
   moving: boolean; to: { si: number; xform: Xform }; els: { el: SVGElement; base: string }[];
+  /** Where the part may go on each sheet it has been over, worked out on arrival. */
+  rooms: Map<number, Room>;
 };
 
 const MODES: NestMode[] = ['easy', 'optimal'];
@@ -207,17 +209,32 @@ export class ManualView {
     return { ...at, g, items, item: items.get(at.placement.key)!, sheets: g.result!.sheets };
   }
 
+  private othersOn(at: { sheets: { placements: Placement[] }[]; placement: Placement }, si: number) {
+    return (at.sheets[si]?.placements ?? []).filter((p) => p.key !== at.placement.key);
+  }
+
+  /** Say why nothing happened, in place of the hint, until the next change. */
+  private say(text: string) {
+    const line = $('manualBar').querySelector<HTMLElement>('.hint');
+    if (line) line.innerHTML = `<b>${esc(text)}</b>`;
+  }
+
   private turn(dir: 1 | -1) {
     const entry = this.editable(), at = entry && this.pick(entry);
-    if (at) this.place(at.si, turned(at.item, at.placement.xform, this.host.settings(), dir));
+    if (!at) return;
+    const s = this.host.settings(), want = turned(at.item, at.placement.xform, s, dir), others = this.othersOn(at, at.si);
+    const to = settle(at.item, want, roomFor(at.item, want.rot, others, at.items, s), others, at.items, s);
+    if (to) this.place(at.si, to); else this.say(`No room to rotate ${this.name(at.placement.key)} on this sheet.`);
   }
 
   private moveToSheet(si: number) {
     const entry = this.editable(), at = entry && this.pick(entry);
     if (!at || si === at.si) return;
-    const others = at.sheets[si]?.placements ?? [];
-    // With no clear spot it still goes, and shows as a clash to sort out.
-    this.place(si, clearSpot(at.item, at.placement.xform, others, at.items, this.host.settings()) ?? at.placement.xform);
+    const s = this.host.settings(), others = this.othersOn(at, si), x = at.placement.xform;
+    // With the full gap around it if there's room for that, else as close as the bit allows.
+    const to = clearSpot(at.item, x, others, at.items, s) ?? settle(at.item, x, roomFor(at.item, x.rot, others, at.items, s), others, at.items, s);
+    if (!to) { this.syncBar(); this.say(`No room for ${this.name(at.placement.key)} on ${si < at.sheets.length ? `sheet ${si + 1}` : 'a new sheet'} at this turn.`); return; }
+    this.place(si, to);
     if (this.selected) this.piece(this.selected)?.scrollIntoView({ block: 'nearest' });
   }
 
@@ -253,7 +270,7 @@ export class ManualView {
 
   private hint() {
     const [step, big, small] = this.host.units() === 'in' ? NUDGE_TEXT.in : NUDGE_TEXT.mm;
-    return `Arrow keys move the selected part ${step} (Shift ${big}, Ctrl ${small}), R rotates it. Parts snap to the gap and the margin; hold Alt to stop that. Packing settings don't move parts here, only check them.`;
+    return `Arrow keys move the selected part ${step} (Shift ${big}, Ctrl ${small}), R rotates it. Parts stop one ${this.host.settings().mode === 'easy' ? 'blade' : 'bit'} width apart and at the edge margin, and snap to lines nearby; hold Alt to stop the snapping.`;
   }
 
   /** The worst problems first, in at most two lines, so the sheets don't jump about. */
@@ -270,7 +287,6 @@ export class ManualView {
     return {
       overlap: `${a} overlaps ${b}.`,
       gap: `${a} and ${b} are closer than the ${cutter} is wide (${fmtLen(s.kerf, this.host.units())}), so cutting one cuts into the other.`,
-      tight: `${a} and ${b} are closer than your extra gap. The ${cutter} still fits between them.`,
       edge: `${a} is inside the edge margin (${fmtLen(s.edgeMargin, this.host.units())}).`,
       off: `${a} runs off the sheet.`,
       grain: `${a} is turned across the grain.`,
@@ -385,7 +401,7 @@ export class ManualView {
     this.drag = {
       key, pointer: e.pointerId, svg, card: svg.closest<HTMLElement>('.sheetCard')!, from: { gi: at.gi, si: at.si }, start: xform,
       grabX: p.x - xform.tx, grabY: p.y - xform.ty, downX: e.clientX, downY: e.clientY,
-      moving: false, to: { si: at.si, xform }, els: [],
+      moving: false, to: { si: at.si, xform }, els: [], rooms: new Map(),
     };
   }
 
@@ -410,11 +426,14 @@ export class ManualView {
       if (other && r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) { svg = other; si = Number(card.dataset.si); }
     }
     const s = this.host.settings(), at = this.pick(entry, d.key)!;
-    const others = at.sheets[si].placements.filter((p) => p.key !== d.key);
+    const others = this.othersOn(at, si);
     const p = this.toSheet(svg, e.clientX, e.clientY);
-    let xform: Xform = { rot: d.start.rot, tx: p.x - d.grabX, ty: p.y - d.grabY };
+    const want: Xform = { rot: d.start.rot, tx: p.x - d.grabX, ty: p.y - d.grabY };
+    let room = d.rooms.get(si);
+    if (!room) d.rooms.set(si, (room = roomFor(at.item, want.rot, others, at.items, s)));
     // Six pixels' pull, but never far enough to be a surprise on a sheet drawn small.
-    if (!e.altKey) xform = snapped(at.item, xform, others, at.items, s, Math.min(12, 6 / svg.getScreenCTM()!.a));
+    const xform = settle(at.item, want, room, others, at.items, s, e.altKey ? 0 : Math.min(12, 6 / svg.getScreenCTM()!.a));
+    if (!xform) return; // no room on this sheet: stay where it last fitted
     d.to = { si, xform };
     // Draw it from the sheet it came from: where its origin will be, seen from there.
     const seen = new DOMPoint(xform.tx, s.sheetH - xform.ty).matrixTransform(svg.getScreenCTM()!).matrixTransform(d.svg.getScreenCTM()!.inverse());
@@ -464,6 +483,7 @@ export class ManualView {
     e.preventDefault();
     const steps = this.host.units() === 'in' ? NUDGE.in : NUDGE.mm;
     const by = steps[mod ? 2 : e.shiftKey ? 1 : 0], x = at.placement.xform;
-    this.place(at.si, { rot: x.rot, tx: x.tx + dir[0] * by, ty: x.ty + dir[1] * by }, `nudge ${this.selected}`);
+    const to = slide(at.item, x, dir[0] * by, dir[1] * by, this.othersOn(at, at.si), at.items, this.host.settings());
+    if (Math.hypot(to.tx - x.tx, to.ty - x.ty) > 1e-6) this.place(at.si, to, `nudge ${this.selected}`);
   }
 }
