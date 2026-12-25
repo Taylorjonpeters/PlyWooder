@@ -19,6 +19,8 @@ const CHANGELOG: { version: string; items: [string, string][] }[] = [
       ['Squareness.', 'Without pins, side B is only as accurate as the stock\'s corners. Draw stock edge with pen draws the whole outline, so you can check the stock after the flip.'],
       ['Alignment square.', 'A printable .stl to screw down at the datum corner, before and after the flip.'],
       ['Alignment pins.', 'Tick it to line the stock up on two pins in your table, so it need not be square. Run the table file first, and don\'t zero X or Y again. The pin holes are cut in one smooth spiral, so the bit doesn\'t sit and burn the wood.'],
+      ['Less chatter.', 'Pockets, holes and outlines are cut with the bit pushing against the wood (conventional milling) instead of climbing.'],
+      ['Room at the edge.', 'CNC parts stay at least one bit width in from the stock\'s edge, so every side gets cut.'],
       ['Smoother curves.', 'Arcs follow the true shape to 0.01 mm instead of running as long straight cuts, which could leave burn marks at each corner. Import STEP and DXF files again, then export, to get this.'],
       ['Manual layout.', 'Switch Layout to Manual to drag, rotate and nudge parts, or move them to another sheet. Right-click a part to leave it off.'],
       ['Export step.', 'One table lists every file for each sheet: cutting, set-up and rehearsal, DXF and SVG. Tick what you want and save it all at once. The sidebar switches the optional files on. It says so if you skipped Simulate.'],

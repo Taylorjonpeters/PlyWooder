@@ -65,6 +65,38 @@ const gcodeOf = (sheet: CamSheet, cfg: CamSettings) => {
 };
 const words = (text: string) => text.split('\n').map((l) => l.replace(/;.*$/, '').trim()).filter(Boolean).map((l) => l.split(/\s+/));
 
+// --- cut direction ----------------------------------------------------------------
+console.log('cut direction');
+/** Cutting length with wood `reach` mm to the bit's left and right, for level moves of one operation. */
+const sides = (moves: Move[], op: Move['op'], reach: number, wood: (p: Pt) => boolean) => {
+  let left = 0, right = 0;
+  moves.forEach((m, i) => {
+    const a = moves[i - 1];
+    if (!a || m.rapid || m.op !== op || m.z >= 0 || Math.abs(m.z - a.z) > 1e-6) return;
+    const L = Math.hypot(m.x - a.x, m.y - a.y);
+    if (L < 1e-6) return;
+    const x = (a.x + m.x) / 2, y = (a.y + m.y) / 2, nx = (-(m.y - a.y) / L) * reach, ny = ((m.x - a.x) / L) * reach;
+    if (wood({ x: x + nx, y: y + ny })) left += L;
+    if (wood({ x: x - nx, y: y - ny })) right += L;
+  });
+  return { left, right };
+};
+const inRect = (p: Pt, x: number, y: number, w: number, h: number) => p.x > x && p.x < x + w && p.y > y && p.y < y + h;
+test('outlines, holes and pockets keep the wood on the left of the bit', () => {
+  const moves = allMoves(planSheet(sheetOf([slotPanel]), cfgWith()).files), r = bit() / 2 + 0.3;
+  const out = sides(moves, 'outline', r, (p) => inRect(p, 100, 100, 200, 120));
+  const hole = sides(moves, 'hole', r, (p) => !inRect(p, 140, 130, 18, 60));
+  const pocket = sides(moves, 'pocket', r, (p) => !inRect(p, 220, 140, 40, 30));
+  for (const [name, s] of Object.entries({ out, hole, pocket })) expect(s.left > 50 && s.right < 1, `${name}: ${s.left.toFixed(0)} mm left, ${s.right.toFixed(0)} mm right`);
+});
+test('an outline that runs to the sheet edge is cut the same way on every pass', () => {
+  // Close enough to the edge for lead-ins, which make it open cuts.
+  const near: PlacedShape = { ...slotPanel, regions: [{ outer: rect(bit(), bit(), 200, 120), holes: [] }], pockets: [] };
+  const moves = allMoves(planSheet(sheetOf([near], { edgeMargin: bit() }), cfgWith({ clearOffcuts: false })).files);
+  const s = sides(moves, 'outline', bit() / 2 + 0.3, (p) => inRect(p, bit(), bit(), 200, 120));
+  expect(s.left > 640 * 5 && s.right < 1, `${s.left.toFixed(0)} mm left, ${s.right.toFixed(0)} mm right`);
+});
+
 // --- cut order and operations ---------------------------------------------------
 console.log('cut order');
 test('holes are cut before the outlines around them', () => {

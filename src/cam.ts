@@ -383,10 +383,25 @@ export function leavesSupport(moves: { x: number; y: number }[], sheet: { w: num
 
 const toolById = (cfg: CamSettings, id: string): Tool => cfg.tools.find((t) => t.id === id) ?? cfg.tools[0] ?? DEFAULT_TOOLS[0];
 
+const inside = (p: Pt, poly: Poly) => {
+  let hit = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) hit = !hit;
+  }
+  return hit;
+};
 const pathLength = (p: Pt[]) => p.slice(1).reduce((s, q, i) => s + Math.hypot(q.x - p[i].x, q.y - p[i].y), 0);
 const ccw = (p: Poly) => (area(p) >= 0 ? p : [...p].reverse());
 const cw = (p: Poly) => (area(p) <= 0 ? p : [...p].reverse());
 const circle = (c: Pt, r: number, n = 32): Poly => Array.from({ length: n }, (_, i) => ({ x: c.x + r * Math.cos((2 * Math.PI * i) / n), y: c.y + r * Math.sin((2 * Math.PI * i) / n) }));
+
+/**
+ * Offset rings the other way round. offsetRegions leaves the wood on the bit's right, which with a
+ * clockwise spindle is climb milling: the bit pulls itself along and chatters on a light, belt-driven
+ * machine. With the wood on its left (conventional milling) it pushes back steadily.
+ */
+const conventional = (polys: Poly[]): Poly[] => polys.map((p) => [...p].reverse());
 
 /** Turns of at least this much are corners a round bit can't reach; smaller ones are curve facets. */
 const CORNER_TURN = (45 * Math.PI) / 180;
@@ -571,8 +586,11 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
     }
   };
 
-  /** All passes of one path down to `depth`; open paths zig-zag so the bit never lifts between depths. */
-  const cutPath = (route: Pt[], closed: boolean, depth: number, op: OpKind, tabTop: number, withTabs: boolean, grid?: number) => {
+  /**
+   * All passes of one path down to `depth`. Open paths zig-zag so the bit never lifts between depths,
+   * unless `oneWay` keeps every pass in the path's own direction.
+   */
+  const cutPath = (route: Pt[], closed: boolean, depth: number, op: OpKind, tabTop: number, withTabs: boolean, grid?: number, oneWay = closed) => {
     if (route.length < 2) return;
     // Offsetting leaves specks of moves along curves, which make the machine stutter.
     const pts = thinPath(route, CURVE_TOL / 2);
@@ -582,11 +600,11 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
     const tabs = withTabs ? tabZones(L, cfg, tool.diameter, rampLength(depth / lv.length)) : [];
     let forward = true, from = 0;
     for (const z of lv) {
-      const path = forward || closed ? pts : [...pts].reverse();
-      const zones = forward || closed ? tabs : tabs.map(([a, b]) => [L - b, L - a] as [number, number]).reverse();
+      const path = forward ? pts : [...pts].reverse();
+      const zones = forward ? tabs : tabs.map(([a, b]) => [L - b, L - a] as [number, number]).reverse();
       pass(path, z, from, op, zones, tabTop);
       from = z;
-      if (!closed) forward = !forward;
+      if (!oneWay) forward = !forward;
     }
   };
 
@@ -612,7 +630,7 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
   const spiral = (c: Pt, r: number, depth: number, op: OpKind) => {
     // Sides within 0.01 mm of the circle: shorter ones only make the machine stutter.
     const n = Math.max(12, Math.ceil(Math.PI / Math.acos(1 - 0.01 / r) / 4) * 4);
-    const ring = circle(c, r, n);
+    const [ring] = conventional([circle(c, r, n)]);
     const drop = Math.min(tool.depthPerPass, (2 * Math.PI * r * tool.plungeFeed) / tool.feed);
     const down = Math.ceil((depth / drop) * n);
     rapidTo(ring[0], op);
@@ -622,6 +640,24 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
 
   const finish = () => { if (moves.length && cur.z < safe) push({ rapid: true, x: cur.x, y: cur.y, z: safe, op: moves[moves.length - 1].op }); return moves; };
   return { cutPath, drill, spiral, finish, get pos() { return { x: cur.x, y: cur.y }; } };
+}
+
+/**
+ * An outline cut turned so the part is on the bit's left (conventional milling), and whether to keep
+ * every pass that way. A cut shared by two parts has one on each side, so its direction doesn't matter.
+ */
+function outlineWay(pts: Pt[], parts: Poly[], bit: number): { pts: Pt[]; oneWay: boolean } {
+  const reach = bit / 2 + 0.3;
+  let left = 0, right = 0, total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], L = Math.hypot(b.x - a.x, b.y - a.y);
+    if (L < 1e-6) continue;
+    const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, nx = (-(b.y - a.y) / L) * reach, ny = ((b.x - a.x) / L) * reach;
+    total += L;
+    if (parts.some((p) => inside({ x: m.x + nx, y: m.y + ny }, p))) left += L;
+    if (parts.some((p) => inside({ x: m.x - nx, y: m.y - ny }, p))) right += L;
+  }
+  return { pts: right > left ? [...pts].reverse() : pts, oneWay: Math.abs(left - right) > total / 4 };
 }
 
 /** Closed loops in nearest-neighbour order from `start`, each starting at its closest vertex. */
@@ -662,7 +698,7 @@ function cutPins(w: ReturnType<typeof routerWriter>, pins: Pt[], cfg: CamSetting
     if (wall < 0.02) continue;
     const rings = Math.ceil(wall / step - 1e-9);
     for (let k = 1; k <= rings; k++) {
-      const ring = circle(p, (wall * k) / rings, 48);
+      const [ring] = conventional([circle(p, (wall * k) / rings, 48)]);
       w.cutPath([...ring, ring[0]], true, depth, 'pin', -Infinity, false);
     }
   }
@@ -746,7 +782,7 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMo
       for (let k = 0; k < 10000; k++) {
         const polys = offsetRegions(shaped, -(tPocket.diameter / 2 + k * step)).filter((p) => p.length >= 3);
         if (!polys.length) break;
-        rings.push(polys);
+        rings.push(conventional(polys));
       }
       if (!rings.length) { smallPockets++; continue; }
       pocketRings.push({ depth: pk.depth, rings: rings.reverse() });
@@ -777,11 +813,11 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMo
     if (!loops.length) { smallHoles++; continue; }
     const bb = bbox(hole);
     if (Math.max(bb.maxX - bb.minX, bb.maxY - bb.minY) > clearUpTo + 1e-6) {
-      for (const l of loops) holeJobs.push({ rings: [l], clear: false });
+      for (const l of loops) holeJobs.push({ rings: conventional([l]), clear: false });
       continue;
     }
     const rings: Poly[] = [];
-    for (let k = 0, polys = loops; polys.length && k < 10000; polys = ring(++k)) rings.unshift(...polys);
+    for (let k = 0, polys = loops; polys.length && k < 10000; polys = ring(++k)) rings.unshift(...conventional(polys));
     holeJobs.push({ rings, clear: true });
   }
   if (smallHoles) warnings.push(`${smallHoles} hole${smallHoles > 1 ? 's' : ''} narrower than the ${tHole.name}, left out.`);
@@ -831,7 +867,7 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMo
       for (let k = 0; k < 10000; k++) {
         const polys = offsetRegions([{ outer: ccw(piece.outer), holes: [] }], -k * outStep).filter((p) => p.length >= 3 && area(p) > 0);
         if (!polys.length) break;
-        rings.unshift(...polys);
+        rings.unshift(...conventional(polys));
       }
       if (rings.length) scrap.push(rings);
     }
@@ -853,9 +889,13 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMo
     }
   }
   if (net.strokes.length) {
+    const outers = parts.flatMap((rs) => rs.map((r) => r.outer));
     ops.push({
       kind: 'outline', tool: tOut, run: (w) => {
-        for (const k of net.strokes) w.cutPath(k.pts, k.closed, cutDepth, 'outline', tabTop, useTabs);
+        for (const k of net.strokes) {
+          const { pts, oneWay } = outlineWay(k.pts, outers, tOut.diameter);
+          w.cutPath(pts, k.closed, cutDepth, 'outline', tabTop, useTabs, undefined, k.closed || oneWay);
+        }
       },
     });
   }

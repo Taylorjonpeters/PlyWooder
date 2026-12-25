@@ -370,7 +370,9 @@ function cncSheetSize(): { w: number; h: number } {
 
 /**
  * The settings that affect packing. Saw mode packs in strips and rows on the saw sheet with the
- * blade width; CNC mode nests true shapes on the machine's sheet with the outline bit's width.
+ * blade width; CNC mode nests true shapes on the machine's sheet with the outline bit's width. There
+ * parts stay at least one bit in from the stock's edge: a part right on the edge isn't cut there, so a
+ * stock that sits a little off would leave it the wrong shape.
  */
 function nestSettings(): NestSettings {
   const s = state.settings;
@@ -380,7 +382,8 @@ function nestSettings(): NestSettings {
   };
   if (isCnc()) {
     const { w, h } = cncSheetSize();
-    return { ...base, mode: 'optimal', sheetW: w, sheetH: h, kerf: outlineBit().diameter };
+    const kerf = outlineBit().diameter;
+    return { ...base, mode: 'optimal', sheetW: w, sheetH: h, kerf, edgeMargin: Math.max(s.edgeMargin, kerf) };
   }
   return { ...base, mode: 'easy', sheetW: s.sheetW, sheetH: s.sheetH, kerf: s.kerf };
 }
@@ -818,6 +821,9 @@ function syncWorkflow() {
   // Number the tabs that are showing, so Simulate is step 3 without the G-code tab.
   let n = 0;
   for (const b of document.querySelectorAll<HTMLButtonElement>('.tabs button[data-tab]')) if (!b.hidden) b.querySelector('.stepNo')!.textContent = String(++n);
+  const least = outlineBit().diameter;
+  $('edgeMarginHint').hidden = !cnc || s.edgeMargin >= least;
+  $('edgeMarginHint').textContent = `Using ${fmtLen(least, s.units)}, the outline bit's width, so every edge gets cut.`;
   if (!cnc) return;
   const c = s.cam;
   const gordix = c.machine === 'gordix';
