@@ -5,7 +5,7 @@ import { applyXform, bbox, type Region, type Xform } from '../src/geom';
 import { placedShapes, type MaterialGroup } from '../src/layout';
 import {
   blocks, checkGroups, checkPart, clearSpot, deriveGroups, findPlacement, itemsOf, placePart, placedBox, restoreGroups, roomFor,
-  saveGroups, settle, slide, snapped, turned,
+  saveGroups, settle, slide, snapped, turned, withoutParts,
 } from '../src/manualLayout';
 import { nest, type NestItem, type NestSettings, type Placement } from '../src/nest';
 import type { Part } from '../src/parts';
@@ -145,6 +145,17 @@ console.log('Keeping parts apart');
   check(!longer, `and none has a clearly nearer place${longer ? ` (${longer} did)` : ''}`);
   console.log(`        slowest room worked out in ${most.toFixed(0)} ms`);
 }
+
+console.log('Disabled parts');
+const off = new Set([block.key]), snapshot = JSON.stringify(start), cutOnly = withoutParts(start, off, s);
+check(!findPlacement(cutOnly, block.key) && !!findPlacement(cutOnly, plate.key) && cutOnly[0].items.length === 2, 'a disabled part is not cut or counted; the rest are');
+check(cutOnly[0].result!.sheets[0].usedArea === plate.area, 'its area is not counted as used');
+check(cutOnly[0].result!.sheets[0].network!.length < start[0].result!.sheets[0].network!.length, 'its cuts are gone from the cut paths');
+check(JSON.stringify(start) === snapshot && withoutParts(start, new Set(), s) === start, 'the layout itself is left alone');
+const none = withoutParts(start, new Set([frame.key]), s)[0].result!.sheets;
+check(none.length === 2 && none[1].placements.length === 0, 'sheets keep their numbers when one is emptied');
+const onTop = placePart(start, plate.key, 0, at(380, 5 + 5), s);
+check(kinds(onTop) === 'overlap' && checkGroups(onTop, s, off).length === 0, "parts needn't keep clear of a disabled one");
 
 console.log('Saving');
 const saved = JSON.parse(JSON.stringify(saveGroups(moved)));

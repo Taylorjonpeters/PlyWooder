@@ -6,7 +6,9 @@ export type ProjectSource = { name: string; kind: 'step' | 'dxf'; data: string |
 /** What the user did with the parts: which are included, how many, and how far they got. */
 export type ProjectView = { choices: [number, PartChoice][]; packRequested: boolean; tab: string;
   /** Parts placed by hand (ManualView.save), checked against the parts on the way back in. */
-  manual?: unknown };
+  manual?: unknown;
+  /** Parts disabled on their sheets, by placement key. */
+  off?: string[] };
 
 export type Project = ProjectView & { source: ProjectSource; settings?: unknown };
 
@@ -50,7 +52,7 @@ export async function readAutosave(): Promise<Project | null> {
     quietly(request<ProjectView | undefined>('readonly', (s) => s.get('view'))),
   ]);
   if (!source) return null;
-  return { source, choices: view?.choices ?? [], packRequested: view?.packRequested ?? false, tab: view?.tab ?? '3d', manual: view?.manual };
+  return { source, choices: view?.choices ?? [], packRequested: view?.packRequested ?? false, tab: view?.tab ?? '3d', manual: view?.manual, off: view?.off };
 }
 
 // ---------------------------------------------------------------------------
@@ -79,6 +81,7 @@ export function decodeProject(text: string): Project {
     tab: typeof raw.tab === 'string' ? raw.tab : '3d',
     settings: raw.settings,
     manual: raw.manual,
+    off: Array.isArray(raw.off) ? raw.off.filter((k): k is string => typeof k === 'string') : [],
   };
 }
 

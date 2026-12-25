@@ -89,10 +89,11 @@ export function checkSheet(placements: Placement[], items: Items, s: NestSetting
   return placements.flatMap((pl, i) => checkPart(pl, placements.slice(i + 1), items, s));
 }
 
-export function checkGroups(groups: MaterialGroup[], s: NestSettings): Problem[] {
+/** `off` are disabled parts: they aren't cut, so nothing has to keep clear of them. */
+export function checkGroups(groups: MaterialGroup[], s: NestSettings, off: ReadonlySet<string> = new Set()): Problem[] {
   return groups.flatMap((g, gi) => {
     const items = itemsOf(g);
-    return (g.result?.sheets ?? []).flatMap((sh, si) => checkSheet(sh.placements, items, s).map((p) => ({ ...p, gi, si })));
+    return (g.result?.sheets ?? []).flatMap((sh, si) => checkSheet(sh.placements.filter((p) => !off.has(p.key)), items, s).map((p) => ({ ...p, gi, si })));
   });
 }
 
@@ -121,6 +122,21 @@ export function deriveGroups(groups: MaterialGroup[], s: NestSettings): Material
     const items = itemsOf(g);
     const sheets = g.result.sheets.map((sh) => deriveSheet(sh.placements.map((pl) => ({ ...pl, xform: { ...pl.xform } })), items, s));
     return { ...g, result: { ...g.result, unplaced: [...g.result.unplaced], sheets } };
+  });
+}
+
+/**
+ * The groups as they will be cut: without the disabled parts, and with those sheets' cut paths and
+ * areas worked out again. Sheets keep their numbers, so one with every part disabled stays, empty.
+ */
+export function withoutParts(groups: MaterialGroup[], off: ReadonlySet<string>, s: NestSettings): MaterialGroup[] {
+  if (!off.size) return groups;
+  return groups.map((g) => {
+    if (!g.items.some((it) => off.has(it.key))) return g;
+    const items = itemsOf(g);
+    const sheets = g.result?.sheets.map((sh) => (sh.placements.some((p) => off.has(p.key))
+      ? deriveSheet(sh.placements.filter((p) => !off.has(p.key)), items, s) : sh));
+    return { ...g, items: g.items.filter((it) => !off.has(it.key)), result: g.result && { ...g.result, sheets: sheets!, unplaced: g.result.unplaced.filter((k) => !off.has(k)) } };
   });
 }
 

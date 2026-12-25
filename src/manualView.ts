@@ -23,6 +23,9 @@ export type ManualHost = {
   /** The packing settings in the sidebar now, and a key that changes when they do. */
   settings: () => NestSettings;
   settingsKey: () => string;
+  /** Disabled parts, which other parts needn't keep clear of, and a way to disable one. */
+  off: () => ReadonlySet<string>;
+  disable: (key: string) => void;
   choicesKey: () => string;
   /** The chosen parts by thickness, not laid out. */
   freshGroups: () => MaterialGroup[];
@@ -80,6 +83,7 @@ export class ManualView {
     bar.addEventListener('click', (e) => {
       const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act;
       if (act === 'turn') this.turn(1);
+      else if (act === 'off' && this.selected) this.host.disable(this.selected);
       else if (act === 'undo') this.undo();
       else if (act === 'reset') this.reset();
     });
@@ -115,7 +119,7 @@ export class ManualView {
     const settings = this.host.settings();
     entry.packed = { settings, groups };
     entry.settingsKey = this.host.settingsKey();
-    entry.problems = checkGroups(groups, settings);
+    entry.problems = checkGroups(groups, settings, this.host.off());
   }
 
   /** The layout to show instead of the packed one, or null in Auto. */
@@ -210,7 +214,7 @@ export class ManualView {
   }
 
   private othersOn(at: { sheets: { placements: Placement[] }[]; placement: Placement }, si: number) {
-    return (at.sheets[si]?.placements ?? []).filter((p) => p.key !== at.placement.key);
+    return (at.sheets[si]?.placements ?? []).filter((p) => p.key !== at.placement.key && !this.host.off().has(p.key));
   }
 
   /** Say why nothing happened, in place of the hint, until the next change. */
@@ -236,6 +240,21 @@ export class ManualView {
     if (!to) { this.syncBar(); this.say(`No room for ${this.name(at.placement.key)} on ${si < at.sheets.length ? `sheet ${si + 1}` : 'a new sheet'} at this turn.`); return; }
     this.place(si, to);
     if (this.selected) this.piece(this.selected)?.scrollIntoView({ block: 'nearest' });
+  }
+
+  /**
+   * A disabled part is back: other parts may have moved onto its spot, so it goes to the nearest
+   * clear place on its sheet, or on a new one.
+   */
+  enabled(key: string) {
+    const entry = this.editable(), at = entry && this.pick(entry, key);
+    if (!at) return;
+    const s = this.host.settings(), x = at.placement.xform, others = this.othersOn(at, at.si);
+    const here = settle(at.item, x, roomFor(at.item, x.rot, others, at.items, s), others, at.items, s);
+    this.selected = key;
+    if (here && here.tx === x.tx && here.ty === x.ty) { this.host.changed(); return; }
+    if (here) this.place(at.si, here);
+    else this.place(at.sheets.length, clearSpot(at.item, x, [], at.items, s) ?? x);
   }
 
   private undo() {
@@ -270,7 +289,7 @@ export class ManualView {
 
   private hint() {
     const [step, big, small] = this.host.units() === 'in' ? NUDGE_TEXT.in : NUDGE_TEXT.mm;
-    return `Arrow keys move the selected part ${step} (Shift ${big}, Ctrl ${small}), R rotates it. Parts stop one ${this.host.settings().mode === 'easy' ? 'blade' : 'bit'} width apart and at the edge margin, and snap to lines nearby; hold Alt to stop the snapping.`;
+    return `Arrow keys move the selected part ${step} (Shift ${big}, Ctrl ${small}), R rotates it, Delete or a right-click disables it. Parts stop one ${this.host.settings().mode === 'easy' ? 'blade' : 'bit'} width apart and at the edge margin, and snap to lines nearby; hold Alt to stop the snapping.`;
   }
 
   /** The worst problems first, in at most two lines, so the sheets don't jump about. */
@@ -297,10 +316,10 @@ export class ManualView {
   decorate() {
     this.drag = null;
     const host = $('sheets'), entry = this.editable();
+    if (this.selected && (this.host.off().has(this.selected) || (entry && !this.pick(entry)))) this.selected = null;
     host.classList.toggle('manual', !!entry);
     this.sync();
     if (!entry) return;
-    if (this.selected && !this.pick(entry)) this.selected = null;
     for (const el of host.querySelectorAll<SVGElement>('.piece')) {
       el.setAttribute('tabindex', '0');
       el.setAttribute('role', 'button');
@@ -364,6 +383,7 @@ export class ManualView {
       part = `<b>${esc(this.name(at.placement.key))}</b>
         <span class="meta" role="status">X ${toUnits(b.minX, units)}, Y ${toUnits(b.minY, units)} ${units}</span>
         <button class="ghost" data-act="turn" type="button">Rotate</button>
+        <button class="ghost" data-act="off" type="button">Disable</button>
         <select id="manualSheet" aria-label="Sheet for ${esc(this.name(at.placement.key))}">
           ${at.sheets.map((_, i) => `<option value="${i}" ${i === at.si ? 'selected' : ''}>Sheet ${i + 1}</option>`).join('')}
           ${at.sheets[at.si].placements.length > 1 ? `<option value="${at.sheets.length}">New sheet</option>` : ''}
@@ -477,6 +497,7 @@ export class ManualView {
     // The rest act on the selected part, and only from the sheets, so the page's own keys still work.
     const at = this.pick(entry);
     if (!at || !(el === document.body || $('sheets').contains(el))) return;
+    if ((key === 'delete' || key === 'backspace') && !mod) { e.preventDefault(); this.host.disable(at.placement.key); return; }
     if (key === 'r' && !mod && !e.altKey) { e.preventDefault(); this.turn(e.shiftKey ? -1 : 1); return; }
     const dir = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] } as Record<string, number[]>)[e.key];
     if (!dir || e.altKey) return;

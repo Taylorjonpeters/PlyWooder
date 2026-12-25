@@ -24,6 +24,8 @@ import { saveFiles } from './save';
 import { showWhatsNew, versionLabel, whatsNewOnUpdate } from './whatsNew';
 import { gordixBadge } from './gordixBadge';
 import { ManualView } from './manualView';
+import { withoutParts } from './manualLayout';
+import { openPartMenu } from './partMenu';
 import { bbox, offsetRegions, subtract, type Poly, type Pt } from './geom';
 import type { CutNetwork } from './cutpaths';
 import { PROJECT_EXT, autosaveSource, autosaveView, clearAutosave, decodeProject, encodeProject, readAutosave, type Project, type ProjectSource } from './project';
@@ -127,6 +129,8 @@ const state = {
   shown: null as Packed | null,
   /** Packed layouts by settings, so flipping between modes or back to old settings is instant. */
   cache: new Map<string, Packed>(),
+  /** Parts disabled on their sheets, by placement key: they keep their place but aren't cut. */
+  off: new Set<string>(),
   busy: false,
   tab: 'sheets' as Tab,
   autoplayPending: false,
@@ -231,13 +235,16 @@ async function applyProject(p: Project) {
   }
   syncControls();
   renderParts();
+  // Only copies that exist: with fewer copies, a leftover key would come back to life later.
+  const keys = new Set(groupItems(state.parts, state.choices).flatMap((g) => g.items.map((it) => it.key)));
+  state.off = new Set((p.off ?? []).filter((k) => keys.has(k)));
   if (p.manual && !manual.restore(p.manual)) showError("The parts placed by hand couldn't be read back, so this is the automatic layout.");
   if (p.packRequested) { state.packRequested = true; repack(); }
   showTab((['3d', 'sheets', 'gcode', 'visualize'] as Tab[]).includes(p.tab as Tab) ? (p.tab as Tab) : '3d');
   updateRepack();
 }
 
-const currentView = () => ({ choices: [...state.choices], packRequested: state.packRequested, tab: state.tab, manual: manual.save() });
+const currentView = () => ({ choices: [...state.choices], packRequested: state.packRequested, tab: state.tab, manual: manual.save(), off: [...state.off] });
 
 let autosaveTimer = 0;
 /** Save the part choices, layout step and tab shortly after they change, so a reload keeps them. */
@@ -298,6 +305,7 @@ function loadParts(parts: Part[]) {
   state.choices = new Map(parts.map((p) => [p.id, { include: p.isPanel, qty: 1 }]));
   state.cache.clear();
   manual.clear();
+  state.off = new Set();
   state.shown = null;
   $('fileName').textContent = state.fileName;
   $('fileHint').textContent = `${parts.length} ${parts.length === 1 ? 'part' : 'parts'} · click to open another`;
@@ -405,8 +413,8 @@ function updateRepack() {
   if (state.parts.length && !state.packRequested) setStatus('Ready to pack');
   else if (stale) setStatus('Layout out of date');
   else if (state.shown) {
-    const n = state.shown.groups.reduce((a, g) => a + g.items.length, 0);
-    const sheets = state.shown.groups.reduce((a, g) => a + (g.result?.sheets.length ?? 0), 0);
+    const n = shownGroups().reduce((a, g) => a + g.items.length, 0);
+    const sheets = shownGroups().reduce((a, g) => a + usedSheets(g), 0);
     setStatus(n ? `${n} parts on ${sheets} sheet${sheets === 1 ? '' : 's'}` : 'No parts selected');
   }
 }
@@ -472,13 +480,34 @@ function view(): Settings {
   return { ...state.settings, ...(state.shown?.settings ?? {}) };
 }
 
-const shownGroups = () => state.shown?.groups ?? [];
+/** The layout as it will be cut, without disabled parts. Everything shown or exported reads this. */
+let cutCache: { from: Packed; off: Set<string>; groups: MaterialGroup[] } | null = null;
+function shownGroups(): MaterialGroup[] {
+  if (!state.shown) return [];
+  if (cutCache?.from !== state.shown || cutCache.off !== state.off) {
+    cutCache = { from: state.shown, off: state.off, groups: withoutParts(state.shown.groups, state.off, state.shown.settings) };
+  }
+  return cutCache.groups;
+}
+/** Sheets with something to cut. */
+const usedSheets = (g: MaterialGroup) => g.result?.sheets.filter((sh) => sh.placements.length).length ?? 0;
+
+/** Disable or enable one part where it lies. The other parts stay put. */
+function setOff(key: string, off: boolean) {
+  // A new set each time, so anything worked out from the old one is seen to be out of date.
+  state.off = new Set(state.off);
+  if (off) state.off.add(key); else state.off.delete(key);
+  settingsChanged();
+  if (!off) manual.enabled(key);
+}
 
 const manual = new ManualView({
   parts: () => state.parts,
   units: () => state.settings.units,
   settings: nestSettings,
-  settingsKey: () => packKey(nestSettings()),
+  settingsKey: () => `${packKey(nestSettings())} ${[...state.off]}`,
+  off: () => state.off,
+  disable: (key) => setOff(key, true),
   choicesKey,
   freshGroups: () => groupItems(state.parts, state.choices),
   shown: () => (state.busy || isOutdated() ? null : state.shown),
@@ -643,8 +672,19 @@ function bindControls() {
   $('openGcode').addEventListener('click', () => showTab('gcode'));
   $('openVisualize').addEventListener('click', () => showTab('visualize'));
   $('toLayout').addEventListener('click', () => showTab('sheets'));
+  $('sheets').addEventListener('contextmenu', (e) => {
+    const el = (e.target as Element).closest<SVGElement>('[data-key], [data-off-key]');
+    if (!el || state.busy || isOutdated()) return;
+    e.preventDefault();
+    const off = !!el.dataset.offKey, key = el.dataset.offKey ?? el.dataset.key!;
+    const [id, copy] = key.split('#').map(Number);
+    // The menu key has no pointer position, so it opens on the part.
+    const r = el.getBoundingClientRect(), atPart = !e.clientX && !e.clientY;
+    openPartMenu(atPart ? r.left + r.width / 2 : e.clientX, atPart ? r.top + r.height / 2 : e.clientY,
+      `${off ? 'Enable' : 'Disable'} ${state.parts[id].name}${copy ? ` #${copy + 1}` : ''}`, () => setOff(key, !off));
+  });
   $('exportAll').addEventListener('click', () => {
-    const all = shownGroups().flatMap((g, gi) => (g.result?.sheets ?? []).map((_, si) => dxfSheet(gi, si)));
+    const all = shownGroups().flatMap((g, gi) => (g.result?.sheets ?? []).flatMap((sh, si) => (sh.placements.length ? [dxfSheet(gi, si)] : [])));
     download(`${baseName()}_all-sheets.dxf`, toDxf(all, s.dxfUnits), 'application/dxf');
   });
 
@@ -1006,18 +1046,19 @@ function render() {
     r.sheets.forEach((sh, si) => {
       const shapes = placedShapes(state.parts, sh.placements, s.shape);
       const plan = throughPlan(shapes);
+      const offHere = state.shown!.groups[gi].result!.sheets[si].placements.filter((p) => state.off.has(p.key));
       const card = document.createElement('div');
       card.className = 'sheetCard';
       Object.assign(card.dataset, { gi, si });
       card.innerHTML = `
         <div class="sheetHead">
           <b>Sheet ${si + 1} of ${r.sheets.length}</b>
-          <span class="meta">${sh.placements.length} parts · ${((sh.usedArea / (s.sheetW * s.sheetH)) * 100).toFixed(0)}% used · ${fmtLen(s.sheetW, s.units, false)} × ${fmtLen(s.sheetH, s.units)}</span>
-          <span class="actions"><button class="ghost" data-x="dxf">DXF</button><button class="ghost" data-x="svg">SVG</button>${cncView ? '<button class="ghost" data-x="gcode">G-code</button>' : ''}</span>
+          <span class="meta">${sh.placements.length} parts${offHere.length ? ` (${offHere.length} disabled)` : ''} · ${((sh.usedArea / (s.sheetW * s.sheetH)) * 100).toFixed(0)}% used · ${fmtLen(s.sheetW, s.units, false)} × ${fmtLen(s.sheetH, s.units)}</span>
+          <span class="actions" ${sh.placements.length ? '' : 'hidden'}><button class="ghost" data-x="dxf">DXF</button><button class="ghost" data-x="svg">SVG</button>${cncView ? '<button class="ghost" data-x="gcode">G-code</button>' : ''}</span>
         </div>
         ${cncView ? '' : throughStats(plan, shapes)}
         ${cncView && s.showCuts ? cutStats(sh.network) : ''}
-        ${sheetSvg(shapes, !cncView && s.showThrough ? plan.cuts : [], cncView && s.showCuts ? sh.network : undefined, cncView && s.cam.machine === 'gordix')}
+        ${sheetSvg(shapes, !cncView && s.showThrough ? plan.cuts : [], cncView && s.showCuts ? sh.network : undefined, cncView && s.cam.machine === 'gordix', placedShapes(state.parts, offHere, s.shape))}
         ${!cncView && plan.cuts.length ? `<details class="steps"><summary>Through-cut order</summary><ol>${plan.cuts.map((c) => `<li>${esc(cutText(c))}</li>`).join('')}</ol></details>` : ''}`;
       card.querySelector('[data-x="dxf"]')!.addEventListener('click', () =>
         download(`${baseName()}_${g.thickness}mm_sheet${si + 1}.dxf`, toDxf([dxfSheet(gi, si)], s.dxfUnits), 'application/dxf'));
@@ -1078,7 +1119,7 @@ function fitSheets() {
 function renderStockNeed(cncView: boolean) {
   const el = $('stockNeed');
   const s = view();
-  const groups = shownGroups().filter((g) => g.result?.sheets.length);
+  const groups = shownGroups().filter(usedSheets);
   const lost = shownGroups().reduce((a, g) => a + (g.result?.unplaced.length ?? 0), 0);
   el.hidden = cncView || !groups.length;
   if (el.hidden) return;
@@ -1089,7 +1130,7 @@ function renderStockNeed(cncView: boolean) {
   const named = !!opt && opt.value !== 'custom' && Math.abs(pw - s.sheetW) < 0.5 && Math.abs(ph - s.sheetH) < 0.5 && /ft/.test(opt.text);
   const size = named ? `${esc(opt.text.split(' (')[0])} (${dims})` : dims;
   el.innerHTML = '<span class="stockNeedLabel">Stock needed</span>' + groups.map((g) => {
-    const n = g.result!.sheets.length;
+    const n = usedSheets(g);
     return `<span><b>${n} sheet${n === 1 ? '' : 's'}</b> of ${fmtLen(g.thickness, s.units)}, ${size}</span>`;
   }).join('<span class="sep">·</span>')
     + (lost ? `<span class="sep">·</span><b class="warnText">${lost} part${lost === 1 ? '' : 's'} too big for this sheet</b>` : '');
@@ -1144,7 +1185,7 @@ function cutStats(net?: CutNetwork): string {
   </div>`;
 }
 
-function sheetSvg(shapes: PlacedShape[], cuts: ThroughCut[], net?: CutNetwork, gordix = false): string {
+function sheetSvg(shapes: PlacedShape[], cuts: ThroughCut[], net?: CutNetwork, gordix = false, off: PlacedShape[] = []): string {
   const s = view();
   const W = s.sheetW, H = s.sheetH;
   const y = (v: number) => (H - v).toFixed(1);
@@ -1154,6 +1195,11 @@ function sheetSvg(shapes: PlacedShape[], cuts: ThroughCut[], net?: CutNetwork, g
   out.push(`<svg viewBox="${-pad} ${-pad} ${W + 2 * pad} ${H + 2 * pad}" role="img" aria-label="Sheet layout"${net ? ' class="cutsOn"' : ''}>`);
   out.push(`<rect class="sheetRect" x="0" y="0" width="${W}" height="${H}"/>`);
   if (s.edgeMargin > 0) out.push(`<rect class="marginRect" x="${s.edgeMargin}" y="${s.edgeMargin}" width="${W - 2 * s.edgeMargin}" height="${H - 2 * s.edgeMargin}"/>`);
+  for (const sh of off) {
+    const name = sh.part.name + (sh.copy ? ` #${sh.copy + 1}` : '');
+    out.push(`<path class="offPiece" data-off-key="${sh.key}" d="${sh.regions.map((r) => [r.outer, ...r.holes].map(d).join('')).join('')}"><title>${esc(name)} is disabled and won't be cut. Right-click to enable it.</title></path>`);
+    out.push(`<text class="offLbl" x="${sh.label.x.toFixed(1)}" y="${y(sh.label.y)}" font-size="${Math.max(10, sh.label.size * 0.8).toFixed(1)}" text-anchor="middle">${esc(name)} (off)</text>`);
+  }
   for (const sh of shapes) {
     const path = sh.regions.map((r) => [r.outer, ...r.holes].map(d).join('')).join('');
     out.push(`<path class="piece" data-part="${sh.part.id}" data-key="${sh.key}" d="${path}"><title>${esc(sh.part.name)} — ${fmtLen(sh.part.w, s.units, false)} × ${fmtLen(sh.part.h, s.units)}</title></path>`);
@@ -1227,7 +1273,7 @@ function dxfSheet(gi: number, si: number): DxfSheet {
 /** Every sheet of the shown layout, with true part shapes whatever the display mode. */
 function camSheets(): (CamSheetRef & { gi: number; si: number })[] {
   const s = view();
-  return shownGroups().flatMap((g, gi) => (g.result?.sheets ?? []).map((sh, si) => ({
+  return shownGroups().flatMap((g, gi) => (g.result?.sheets ?? []).flatMap((sh, si) => (!sh.placements.length ? [] : [{
     gi, si,
     label: `${g.thickness} mm stock · sheet ${si + 1} of ${g.result!.sheets.length}`,
     name: `Sheet ${si + 1}`,
@@ -1240,7 +1286,7 @@ function camSheets(): (CamSheetRef & { gi: number; si: number })[] {
       w: s.sheetW, h: s.sheetH, thickness: g.thickness, kerf: s.kerf, edgeMargin: s.edgeMargin,
       shapes: placedShapes(state.parts, sh.placements, 'true'), title: `${g.thickness} mm sheet ${si + 1}`,
     },
-  })));
+  }])));
 }
 
 const cam = new CamWorkspace({
