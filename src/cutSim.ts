@@ -8,7 +8,7 @@ import { GordixModel } from './gordixModel';
 import { plywoodMaterials, FACE_MM } from './plywood';
 
 /**
- * The end of the Visualize animation for a two-sided sheet: the machine cuts side A, the stock
+ * The end of the Simulate animation for a two-sided sheet: the machine cuts side A, the stock
  * turns over, and the machine cuts side B. It plays the same moves the G-code files are written
  * from, each side in its own machine coordinates, and only the stock turns: if the mirroring were
  * wrong, side B's cuts would land in the wrong place here too.

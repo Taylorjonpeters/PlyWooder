@@ -132,6 +132,10 @@ export type CamSettings = {
   airLift: number;
   /** How far below Z0 the "Draw bounds with pen" file pushes the pen, mm, so it presses on the material. */
   penDepth: number;
+  /** Set-up files the Export step offers: the cutting files run in the air, the corner bounds, the pen outline. */
+  dryAir: boolean;
+  dryBounds: boolean;
+  dryPen: boolean;
   /**
    * The lift writeGcode applies, mm: 0 for the real files, airLift for the air cut download. Set
    * per download by the G-code view, never saved as a standing setting.
@@ -194,7 +198,7 @@ export const CAM_DEFAULTS: CamSettings = {
   throughExtra: 0.5, safeZ: 2, stepover: 0.4, ramp: false, rampAngle: 10,
   clearOffcuts: true, clearOffcutsUpTo: 100,
   tabs: true, tabsOnHoles: true, tabHeight: 3, tabWidth: 5, tabSpacing: 400,
-  labels: false, labelHeight: 12, laserFeed: 1000, laserPower: 60, airCut: 0, airLift: 25, penDepth: 1,
+  labels: false, labelHeight: 12, laserFeed: 1000, laserPower: 60, airCut: 0, airLift: 25, penDepth: 1, dryAir: false, dryBounds: false, dryPen: false,
   twoSided: false, datum: 'll', flip: 'x', throughSide: 'b',
   pins: false, pinDiameter: 8, pinClearance: 0.2, pinDepth: 10, pinPlace: 'auto', pinInset: 30, pinOffset: 30,
 };

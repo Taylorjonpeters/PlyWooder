@@ -7,8 +7,8 @@ import { CORNERS, CORNER_NAME, FLIP_NAME, cornerPoint, flipCorner, pinLength, pl
 import { alignSquareHeight, alignSquareStl } from './alignSquare';
 import { tip } from './tip';
 import { BitLibraryModal } from './bitLibraryView';
-import { ExportModal, type PickedSheet } from './exportView';
-import { OP_NAME, boundsItem, exportGroups, fmtRun, penItem, sideKey, sideRef, supportShortfall, type CamSheetRef, type ExportItem } from './gcodeExport';
+import type { PickedSheet } from './exportView';
+import { OP_NAME, fmtRun, penItem, sideRef, supportShortfall, type CamSheetRef } from './gcodeExport';
 import { icon, setPlayState } from './icons';
 import { fmtLen, type Units } from './units';
 import { axesSvg } from './axesSvg';
@@ -32,6 +32,8 @@ export type CamHost = {
   /** The layout's sheet already is the selected table's work area. */
   /** Go back to step 2, where the machine, table and sheet are set. */
   showLayout: () => void;
+  /** Go to step 5, where every file is chosen and saved. */
+  showExport: () => void;
   /**
    * Save files: several go into one folder the user picks, where the browser allows it. False when
    * the user cancelled.
@@ -79,13 +81,6 @@ export class CamWorkspace {
     jobChanged: () => { this.host.save(); this.renderSettings(); this.schedulePlan(); },
   });
 
-  private exporter = new ExportModal({
-    sheets: () => this.host.sheets(),
-    settings: () => this.host.settings(),
-    project: () => this.host.project(),
-    save: (picked, extra, done) => this.save(picked, extra, done),
-  });
-
   constructor(private host: CamHost) {
     const strip = this.$('camSheet');
     strip.addEventListener('click', (e) => {
@@ -100,7 +95,7 @@ export class CamWorkspace {
       e.preventDefault();
       this.pick(Math.max(0, Math.min(n - 1, to)), true);
     });
-    this.$('camExport').addEventListener('click', () => { if (!this.host.stale()) this.exporter.open(this.index); });
+    this.$('camExport').addEventListener('click', () => { if (!this.host.stale()) this.host.showExport(); });
     this.$('camSide').addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-side]');
       if (b) { this.pause(); this.sideIndex = Number(b.dataset.side); this.showSide(); }
@@ -248,39 +243,24 @@ export class CamWorkspace {
     const first = table ? `<div class="camFile">
         <span class="n">T</span>
         <div><b>Table: pin holes</b><small class="ops"><span><i class="op pin"></i>${esc(table.file.tool!.name)} · ${num(table.file.tool!.diameter)} mm</span></small><small>Run first, on the bare table</small></div>
-        <button class="ghost" data-table-dl ${this.host.stale() ? 'disabled' : ''}>Download</button>
       </div>` : '';
     host.innerHTML = first + job.files.map((f, i) => {
       const what = f.kind === 'laser' ? 'Laser module' : `${esc(f.tool!.name)} · ${num(f.tool!.diameter)} mm`;
       return `<div class="camFile">
         <span class="n">${i + 1}</span>
         <div><b>${what}</b><small class="ops">${f.ops.map((o) => `<span><i class="op ${o}"></i>${OP_NAME[o]}</span>`).join('')}</small><small>${fmtRun(times[i])} · ${this.host.units() === 'in' ? `${(cutLength(f.moves) / 304.8).toFixed(0)} ft` : `${(cutLength(f.moves) / 1000).toFixed(1)} m`} of cutting</small></div>
-        <button class="ghost" data-dl="${i}">Download</button>
       </div>`;
     }).join('');
-    const stale = this.host.stale();
-    host.querySelector('[data-table-dl]')?.addEventListener('click', () => this.saveItems((it) => it.id === 'table'));
-    for (const b of host.querySelectorAll<HTMLButtonElement>('[data-dl]')) {
-      b.disabled = stale;
-      const id = `cut-${sideKey(this.sides[this.sideIndex])}-${b.dataset.dl}`;
-      b.addEventListener('click', () => this.saveItems((it) => it.id === id));
-    }
-    (this.$('camExport') as HTMLButtonElement).disabled = !this.sides.some((s) => s.job.files.length) || stale;
-    const bounds = document.getElementById('camBounds') as HTMLButtonElement | null;
-    if (bounds) bounds.disabled = this.boundsBlocked();
-    const air = document.getElementById('camAirDl') as HTMLButtonElement | null;
-    if (air) air.disabled = this.boundsBlocked();
-    const pen = document.getElementById('camPenBounds') as HTMLButtonElement | null;
-    if (pen) pen.disabled = this.boundsBlocked();
+    (this.$('camExport') as HTMLButtonElement).disabled = !this.sides.some((s) => s.job.files.length) || this.host.stale();
     const outline = document.getElementById('camPenOutline') as HTMLButtonElement | null;
     if (outline) outline.disabled = this.boundsBlocked();
   }
 
   /**
-   * A warning over the dry run buttons when the stock's edge is at or past what the GORDIX reaches,
+   * A warning over the set-up file switches (on the Export step) when the stock's edge is at or past what the GORDIX reaches,
    * so the bounds and pen files can't drive to it. Empty when they can, or when it can't be told.
    */
-  private edgeReachWarning(c: CamSettings) {
+  edgeReachWarning(c: CamSettings) {
     const sheets = this.host.sheets();
     const sheet = (sheets[this.index] ?? sheets[0])?.sheet;
     const r = sheet && stockEdgeReach(c, sheet.w, sheet.h);
@@ -290,31 +270,23 @@ export class CamWorkspace {
       + (r.edges.length ? 'The pen draws only the edges in reach.' : "The pen can't reach any edge.") + '</div>';
   }
 
-  /** The dry run files need a planned, up-to-date job with something to cut on either side. */
+  /** The pen file needs a planned, up-to-date job with something to cut on either side. */
   private boundsBlocked() {
     return !this.sides.some((s) => s.job.files.length) || this.host.stale();
   }
 
-  /** Save the files of the sheet on screen that `want` picks. */
-  private saveItems(want: (it: ExportItem) => boolean) {
-    const ref = this.host.sheets()[this.index];
-    if (!ref || this.host.stale()) return;
-    const items = exportGroups(ref, this.sides, this.host.settings()).flatMap((g) => g.items).filter(want);
-    this.save([{ ref, items }]);
-  }
-
-  /** Bounds or pen file for the side on screen. */
-  private downloadEdge(make: typeof boundsItem) {
+  /** The pen file for the side on screen, from the check for square stock. */
+  private downloadPen() {
     const ref = this.host.sheets()[this.index];
     if (!ref || this.boundsBlocked()) return;
-    const item = make(ref, this.sides, this.sides[this.sideIndex], this.host.settings());
+    const item = penItem(ref, this.sides, this.sides[this.sideIndex], this.host.settings());
     if (item) this.save([{ ref, items: [item] }]);
   }
 
   /** Save files, first warning about any that run off the stock. `done` is not called on a cancel. */
-  private save(picked: PickedSheet[], extra: CamDownload[] = [], done?: () => void) {
+  save(picked: PickedSheet[], extra: CamDownload[] = [], done?: () => void) {
     const files = picked.flatMap((p) => p.items.map((it) => ({ it, folder: p.folder })));
-    if (!files.length) return;
+    if (!files.length && !extra.length) return; // layout drawings alone come as `extra`
     this.checkSupport(picked, () => {
       void this.host.download([...extra, ...files.map(({ it, folder }) => ({ name: it.fileName, text: it.text(), folder }))]).then((saved) => { if (saved) done?.(); });
     });
@@ -352,7 +324,6 @@ export class CamWorkspace {
       close();
       if (act === 'scrap') go();
       else if (act === 'margin') {
-        this.exporter.close();
         this.host.showLayout();
         const m = document.getElementById('edgeMargin') as HTMLInputElement | null;
         m?.scrollIntoView({ block: 'center' });
@@ -483,7 +454,7 @@ export class CamWorkspace {
   }
 
   /** Preset bits follow the library: refresh their copies, or turn them custom if the library dropped them. */
-  private syncPresets() {
+  syncPresets() {
     const c = this.host.settings();
     c.tools = c.tools.map((t) => {
       if (!t.preset) return t;
@@ -587,20 +558,6 @@ export class CamWorkspace {
         ${c.tabs ? `${check('tabsOnHoles', 'Tabs on holes too')}
           <div class="pair">${numIn('tabHeight', 'Height (mm)')}${numIn('tabWidth', 'Width (mm)')}</div>
           ${numIn('tabSpacing', 'Spacing (mm)', 1)}` : ''}
-      </section>
-
-      <section>
-        <h2>Dry run</h2>
-        ${this.edgeReachWarning(c)}
-        <div class="pair">
-          <button class="ghost" id="camAirDl" type="button" data-tip-art="air" data-tip="${gordix
-            ? `Downloads this sheet's cutting files with the bit kept at the ${num(Math.max(0.5, c.safeZ))} mm safe height, so the whole job runs in the air and nothing touches the material. Laser label files are left out.`
-            : `Downloads this sheet's cutting files raised ${num(Math.max(1, c.airLift))} mm, so the whole job runs in the air and nothing touches the material. Laser label files are left out.`}" ${this.boundsBlocked() ? 'disabled' : ''}>Air cut G-code</button>
-          <button class="ghost" id="camBounds" type="button" data-tip-art="bounds" data-tip="Downloads one file that moves the bit to the ${c.twoSided ? "stock's datum corner, for the side on screen," : "stock sheet's lower-left corner"} at safe height and stops there, with nothing switched on, so you can line the stock's corner up under it." ${this.boundsBlocked() ? 'disabled' : ''}>Bounds G-code</button>
-        </div>
-        <button class="ghost" id="camPenBounds" type="button" data-tip-art="penBounds" data-tip="Downloads a pen plotter file that draws ${c.twoSided ? "the stock sheet's whole outline. Draw it once under the stock before side A; the same lines check the stock after the flip." : "the stock sheet's left edge, with 10 cm of its top and bottom edges, so you can place the stock against it."} Edges past the GORDIX's reach are left out. Put a pen in the machine and zero Z with its tip touching the surface; it draws ${num(c.penDepth)} mm below that. Nothing is cut." ${this.boundsBlocked() ? 'disabled' : ''}>Draw stock edge with pen</button>
-        ${gordix ? '' : numIn('airLift', 'Air cut height (mm)', 1)}
-        ${numIn('penDepth', 'Pen depth below Z0 (mm)', 0, 'any', 'How far the pen file pushes the pen below Z0 so it presses on the material. Raise it if the line is faint or missing; a spring-loaded pen holder takes up the extra.')}
       </section>`;
   }
 
@@ -743,8 +700,6 @@ export class CamWorkspace {
       const c = this.host.settings();
       if (el.id === 'camToLayout') {
         this.host.showLayout();
-      } else if (el.id === 'camBounds') {
-        this.downloadEdge(boundsItem);
       } else if (el.dataset.datum) {
         c.datum = el.dataset.datum as Corner;
         changed(true);
@@ -755,10 +710,8 @@ export class CamWorkspace {
         panel.querySelector<HTMLElement>(`[data-flip="${c.flip}"]`)?.focus();
       } else if (el.id === 'camSquare') {
         this.downloadSquare();
-      } else if (el.id === 'camPenBounds' || el.id === 'camPenOutline') {
-        this.downloadEdge(penItem);
-      } else if (el.id === 'camAirDl') {
-        this.saveItems((it) => it.id.startsWith('air-'));
+      } else if (el.id === 'camPenOutline') {
+        this.downloadPen();
       } else if (el.id === 'camLibrary') {
         this.library.open();
       } else if (el.id === 'camAddTool') {
