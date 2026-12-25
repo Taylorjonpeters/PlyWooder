@@ -618,6 +618,9 @@ export class CamWorkspace {
       <p><b>Don't zero X or Y again until side B is done.</b>${c.machine === 'gordix' ? ' Leave the GORDIX switched on too: it loses its position when the power goes off.' : ''}</p>`;
   }
 
+  /** Whether the pin steps box is open. Kept here, not in the DOM, so it survives re-renders of the panel. */
+  private pinInfoOpen = false;
+
   /** The pin notice depends on the planned stock thickness, so refresh it without redrawing the panel. */
   private renderPinHint() {
     const el = document.getElementById('camPinSteps');
@@ -662,7 +665,8 @@ export class CamWorkspace {
           <label><span>In from ${c.flip === 'x' ? 'left and right' : 'top and bottom'} (mm)</span><input type="number" data-k="pinInset" value="${num(c.pinInset)}" min="0" step="any"/></label>
           <label><span>${c.flip === 'x' ? 'Up from the bottom' : 'Across from the left'} (mm)</span><input type="number" data-k="pinOffset" value="${num(c.pinOffset)}" min="0" step="any"/></label>
         </div>` : ''}
-        <div class="notice info squareWarn" id="camPinSteps">${this.pinSteps(c)}</div>` : `<div class="warn squareWarn">
+        <button class="ghost pinInfoBtn" id="camPinInfo" type="button" aria-expanded="${this.pinInfoOpen}" aria-controls="camPinSteps">More info</button>
+        <div class="notice info squareWarn pinInfo${this.pinInfoOpen ? ' open' : ''}" id="camPinSteps">${this.pinSteps(c)}</div>` : `<div class="warn squareWarn">
         <b>Check that the stock is square.</b> Side B is only as accurate as the stock's corners. Measure both diagonals: they should match.
         <ol>
           <li><b>Draw the stock's outline.</b> Before side A, draw it with the pen on the surface under the stock. After the flip, set the datum corner back on the lines. A gap anywhere else shows how far out of square the stock is.</li>
@@ -743,6 +747,10 @@ export class CamWorkspace {
       const c = this.host.settings();
       if (el.id === 'camToLayout') {
         this.host.showLayout();
+      } else if (el.id === 'camPinInfo') {
+        this.pinInfoOpen = !this.pinInfoOpen;
+        el.setAttribute('aria-expanded', String(this.pinInfoOpen));
+        document.getElementById('camPinSteps')?.classList.toggle('open', this.pinInfoOpen);
       } else if (el.id === 'camBounds') {
         this.downloadEdge(boundsItem);
       } else if (el.dataset.datum) {
