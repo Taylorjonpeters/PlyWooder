@@ -22,7 +22,7 @@ export type ExportHost = {
   /** A warning about set-up files that can't reach the stock's edge, or ''. */
   edgeWarning: () => string;
   /** Why there is nothing to export yet, or `ready`. */
-  status: () => 'noFile' | 'notPacked' | 'packing' | 'stale' | 'ready';
+  status: () => 'noFile' | 'notPacked' | 'packing' | 'stale' | 'clash' | 'ready';
   cnc: () => boolean;
   sheets: () => ExportSheet[];
   allSheets: () => LayoutFile;
@@ -178,16 +178,16 @@ export class ExportView {
     const setUp = !this.host.cnc() ? '' : `<section>
         <h2>Set up and rehearsal</h2>
         ${this.host.edgeWarning()}
-        ${check('dryAir', 'Air cut', `The cutting files ${gordix ? 'with the bit kept at the safe height' : 'raised'}, so the whole job runs in the air and nothing touches the material. Laser label files are left out.`, 'air')}
+        ${check('dryAir', 'Air cut', 'Runs the whole job above the material', 'air')}
         ${o.dryAir && !gordix ? num('airLift', 'Air cut height (mm)', 1) : ''}
-        ${check('dryBounds', 'Bounds', `A file that moves the bit to the ${cfg.twoSided ? "stock's datum corner, for each side," : "stock sheet's lower-left corner"} at safe height and stops there, with nothing switched on, so you can line the stock's corner up under it.`, 'bounds')}
-        ${check('dryPen', 'Stock edge with pen', `A pen plotter file that draws ${cfg.twoSided ? "the stock sheet's whole outline. Draw it once under the stock before side A; the same lines check the stock after the flip." : "the stock sheet's left edge, with 10 cm of its top and bottom edges, so you can place the stock against it."} Edges past the GORDIX's reach are left out. Put a pen in the machine and zero Z with its tip touching the surface. Nothing is cut.`, 'penBounds')}
-        ${o.dryPen ? num('penDepth', 'Pen depth below Z0 (mm)', 0, 'How far the pen file pushes the pen below Z0 so it presses on the material. Raise it if the line is faint or missing; a spring-loaded pen holder takes up the extra.') : ''}
+        ${check('dryBounds', 'Bounds', `Moves the bit above the stock's ${cfg.twoSided ? 'datum' : 'lower-left'} corner, spindle off`, 'bounds')}
+        ${check('dryPen', 'Stock edge with pen', `Draws the stock's ${cfg.twoSided ? 'outline' : 'left edge'} with a pen. Zero Z with the pen tip touching the surface.`, 'penBounds')}
+        ${o.dryPen ? num('penDepth', 'Pen depth below Z0 (mm)', 0, 'Raise if the line is faint.') : ''}
       </section>`;
     this.side.innerHTML = `${setUp}<section>
         <h2>Layout drawings</h2>
-        ${check('dxf', 'DXF', 'The layout for CAD or CAM, one file per sheet and one of every sheet together.')}
-        ${check('svg', 'SVG', 'A picture of each sheet, for printing or viewing.')}
+        ${check('dxf', 'DXF', 'For CAD or CAM')}
+        ${check('svg', 'SVG', 'For printing or viewing')}
       </section>`;
     if (focused) this.side.querySelector<HTMLElement>(`[data-o="${focused}"]`)?.focus({ preventScroll: true });
   }
@@ -337,7 +337,7 @@ export class ExportView {
     const focused = this.root.contains(document.activeElement) ? this.focusSelector(document.activeElement as HTMLElement) : '';
 
     const notice = status !== 'ready'
-      ? `<div class="notice warn exportNotice" role="status"><span><b>Nothing can be exported.</b> ${status === 'packing' ? 'The parts are being packed.' : 'The layout is out of date. Repack it first.'}</span></div>`
+      ? `<div class="notice warn exportNotice" role="status"><span><b>Nothing can be exported.</b> ${status === 'packing' ? 'The parts are being packed.' : status === 'clash' ? 'Parts placed by hand clash. Move the red ones on the Layout step.' : 'The layout is out of date. Repack it first.'}</span></div>`
       : this.host.simulated() ? ''
         : `<div class="notice warn exportNotice" role="alert"><span><b>Not simulated yet.</b> You haven't opened Simulate for this layout${cnc ? ' and these G-code settings' : ''}. Look it over there before you export.</span>
           <button type="button" class="primary" data-act="simulate">Open Simulate</button></div>`;

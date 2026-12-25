@@ -23,7 +23,7 @@ export const gordixBadge = (): string => {
     return `<g class="${cls}"><path d="M${f(x0)},${f(y0)}L${f(x1)},${f(y1)}M${f(x1 - ux * h - uy * h)},${f(y1 - uy * h + ux * h)}L${f(x1)},${f(y1)}L${f(x1 - ux * h + uy * h)},${f(y1 - uy * h - ux * h)}"/>`
       + `<text x="${f(lx)}" y="${f(ly)}" text-anchor="middle" dominant-baseline="central">${label}</text></g>`;
   };
-  const title = 'GORDIX as it sits on the sheet: box end is north (machine +Y), screen end is south. +X runs east.';
+  const title = 'Box end north (+Y), screen end south';
   return `<div class="gordixBadge" data-tip="${title}"><svg viewBox="0 0 ${S} ${S}" aria-label="${title}" role="img">`
     + `<path class="legs" d="${bar(Math.PI / 4)}${bar(-Math.PI / 4)}"/>`
     + `<path class="box" d="${poly([[-9, 12], [9, 12], [9, 33], [-9, 33]])}"/>`
