@@ -735,3 +735,42 @@ svg.wand .spark { fill: currentColor; stroke: none; }
 .scrubBar::after, .runBar::after { content: ''; position: absolute; inset: 0 0 0 var(--done, 0%); background: color-mix(in srgb, var(--panel) 55%, transparent); }
 .previewBox .check + .check { margin-top: var(--sp-1); }
 .previewBox .check:has(:disabled) { opacity: 0.5; }
+
+/* Zero points: the table drawn to scale beside the picked point's settings, with the files along the foot. */
+.zeroBox { width: min(760px, 100%); }
+.zeroBox .modalHead h2 { flex: none; }
+.zeroBox .modalHead select { flex: 1; max-width: 300px; }
+.zeroBox .modalHead .ghost { flex: none; margin-left: auto; }
+.zeroPanes { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: var(--sp-5); align-items: center; padding: var(--sp-5) var(--sp-4); overflow-y: auto; }
+.zeroMap svg { display: block; width: 100%; height: 300px; cursor: pointer; }
+.zeroMap svg * { vector-effect: non-scaling-stroke; }
+.zeroTop { fill: var(--sheet); stroke: var(--sheet-edge); }
+.zeroReach { fill: none; stroke: var(--muted); stroke-dasharray: 5 4; }
+.zeroMost { fill: var(--accent); fill-opacity: 0.18; }
+.zeroMid { stroke: var(--muted); }
+.zeroMark path { fill: none; stroke: var(--ink); stroke-width: 2px; }
+.zeroMark circle { fill: var(--panel); stroke: var(--ink); stroke-dasharray: 3 2; }
+.zeroMark text { fill: var(--ink); text-anchor: middle; font-weight: 600; }
+.zeroMark.drilled circle { stroke-dasharray: none; stroke-width: 2px; }
+.zeroMark.bad path, .zeroMark.bad circle { stroke: var(--cut); }
+.zeroMark.on path { stroke: var(--accent); stroke-width: 3px; }
+.zeroMark.on circle { fill: var(--accent); stroke: var(--accent); }
+.zeroMark.on text { fill: var(--accent-ink); }
+.zeroDetail { display: grid; align-content: start; gap: var(--sp-3); }
+.zeroDetail p { margin: 0; }
+.zeroDetail .hint { text-align: center; }
+.zeroDetail .primary[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; filter: none; }
+.zeroChips { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.zeroChip { position: relative; place-items: center; align-content: center; height: 44px; border: 1px solid var(--line); border-radius: var(--r-card); cursor: pointer; }
+.zeroChip:hover { border-color: var(--field-line); }
+.zeroChip:has(:checked) { border-color: var(--accent); background: var(--bg); box-shadow: inset 0 0 0 1px var(--accent); }
+.zeroChip:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.zeroChip input { position: absolute; opacity: 0; pointer-events: none; }
+.zeroChip b { color: var(--ink); font-size: var(--fs-lg); }
+.zeroChip i { position: absolute; top: 1px; right: 5px; font-size: var(--fs-xs); font-style: normal; }
+.zeroBlocked { margin: 0; padding: 0 var(--sp-4) var(--sp-3); font-size: var(--fs-sm); }
+.zeroFiles { flex-wrap: wrap; justify-content: flex-start; gap: var(--sp-2) var(--sp-4); }
+.zeroFiles .tip { display: inline-grid; }
+.zeroDetail .hint { min-height: 1.4em; }
+.zeroFiles > div { display: flex; align-items: center; gap: var(--sp-1); }
+@media (max-width: 600px) { .zeroPanes { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); padding: var(--sp-4); } .zeroMap svg { height: 210px; } }

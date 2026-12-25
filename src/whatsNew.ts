@@ -14,6 +14,7 @@ const CHANGELOG: { version: string; items: [string, string][] }[] = [
   {
     version: '0.4.0',
     items: [
+      ['Zero points.', 'Drill peg holes for a printed corner square in up to five places on each GORDIX table, then pick one and push the stock into the square. Set up zero points on the Layout step shows every table and its points on a drawing. No more centring scrap by eye.'],
       ['Two-sided machining.', 'Tick Machine both sides on the G-code step: pick a datum corner and a flip, and get side A and side B files.'],
       ['Squareness.', 'Without pins, side B is only as accurate as the stock\'s corners. Draw stock edge with pen draws the whole outline, so you can check the stock after the flip.'],
       ['Alignment square.', 'A printable .stl to screw down at the datum corner, before and after the flip.'],

@@ -20,6 +20,18 @@ export const ALIGN_SQUARE = {
   holes: [{ x: 15, y: -12.5 }, { x: 62.5, y: -12.5 }, { x: -12.5, y: 15 }, { x: -12.5, y: 62.5 }],
 };
 
+/**
+ * The square for a zero point stands on two dowels through it into the table. They go near the ends of
+ * the arms, as far apart as they fit, because that is what holds its angle; the outer screws move in.
+ */
+export const PEG_CENTRES = [{ x: 62.5, y: -12.5 }, { x: -12.5, y: 62.5 }];
+const PEG_SCREWS = [{ x: 15, y: -12.5 }, { x: 38, y: -12.5 }, { x: -12.5, y: 15 }, { x: -12.5, y: 38 }];
+/** The widest peg hole that leaves 4 mm of plastic either side of it, mm. */
+export const PEG_MAX = 17;
+
+/** Where the pegs go for squares standing at these points, two for each. */
+export const pegHoles = (points: Pt[]): Pt[] => points.flatMap((p) => PEG_CENTRES.map((c) => ({ x: p.x + c.x, y: p.y + c.y })));
+
 /** Segments in a screw hole, and in the relief's three-quarter arc. */
 const HOLE_SEGS = 48;
 const RELIEF_SEGS = 36;
@@ -60,15 +72,17 @@ const circle = (c: Pt, r: number): Poly =>
     return { x: c.x + r * Math.cos(a), y: c.y + r * Math.sin(a) };
   });
 
-/** The solid as triangles, 9 numbers each, counter-clockwise seen from outside. */
-export function alignSquareTriangles(height: number): Float32Array {
+/** The solid as triangles, 9 numbers each, counter-clockwise seen from outside. `peg` is the width of its two dowel holes, mm; 0 for none. */
+export function alignSquareTriangles(height: number, peg = 0): Float32Array {
   const r = ALIGN_SQUARE.hole / 2;
   // A 90° countersink is as deep as it is wider in radius. Low squares get a smaller one, so at least
   // 1 mm of straight hole stays under it.
   const sink = Math.max(0, Math.min(ALIGN_SQUARE.countersink / 2 - r, height - 1));
   const rim = outline();
-  const bores = ALIGN_SQUARE.holes.map((c) => circle(c, r));
-  const mouths = ALIGN_SQUARE.holes.map((c) => circle(c, r + sink));
+  const screws = peg ? PEG_SCREWS : ALIGN_SQUARE.holes;
+  const bores = screws.map((c) => circle(c, r));
+  const mouths = screws.map((c) => circle(c, r + sink));
+  const pegs = peg ? PEG_CENTRES.map((c) => circle(c, peg / 2)) : [];
   const out: number[] = [];
   const tri = (...v: [Pt, number][]) => { for (const [p, z] of v) out.push(p.x, p.y, z); };
 
@@ -91,19 +105,20 @@ export function alignSquareTriangles(height: number): Float32Array {
     });
   };
 
-  cap(bores, 0, false);
-  cap(mouths, height, true);
+  cap([...bores, ...pegs], 0, false);
+  cap([...mouths, ...pegs], height, true);
   wall(rim, 0, rim, height);
   bores.forEach((b, i) => {
     wall(b, 0, b, height - sink);
     wall(b, height - sink, mouths[i], height);
   });
+  for (const p of pegs) wall(p, 0, p, height);
   return new Float32Array(out);
 }
 
 /** The same solid as ASCII STL, for slicers. */
-export function alignSquareStl(height: number): string {
-  const t = alignSquareTriangles(height);
+export function alignSquareStl(height: number, peg = 0): string {
+  const t = alignSquareTriangles(height, peg);
   const num = (v: number) => String(+v.toFixed(5));
   const lines = ['solid align_square'];
   for (let i = 0; i < t.length; i += 9) {

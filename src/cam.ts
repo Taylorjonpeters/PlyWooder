@@ -79,6 +79,12 @@ export type SideInfo = {
   zero?: Corner;
 };
 
+/**
+ * A place on a GORDIX table where the corner square's pegs fit (src/zeroPoints.ts). X and Y are the
+ * square's inside corner, measured from the table's centre, which is always the machine's X0 Y0.
+ */
+export type ZeroPoint = { id: number; x: number; y: number; /** Goes in the drilling file. */ drill: boolean; /** Its holes are in the table, so it must not move. */ drilled: boolean };
+
 export type CamSettings = {
   machine: MachineId;
   origin: 'center' | 'corner';
@@ -87,6 +93,10 @@ export type CamSettings = {
   tableId: number;
   /** Name of the table.cfg the tables came from; empty for Studio's defaults. */
   tablesFile: string;
+  /** Where the corner square can stand on each GORDIX table, by table id. A table not listed has the suggested points. */
+  zeroPoints: Record<string, ZeroPoint[]>;
+  /** The zero point the stock's lower-left corner goes to, by id; 0 centres the stock on the table. */
+  zeroPoint: number;
   /** Spindle speed for GRBL machines (M3). 0 leaves it out. */
   rpm: number;
   tools: Tool[];
@@ -192,7 +202,7 @@ export const DEFAULT_LIBRARY = (): BitLibrary => ({
  * editor reads the step-down from the two shallowest depths, which a ramp blurs.
  */
 export const CAM_DEFAULTS: CamSettings = {
-  machine: 'gordix', origin: 'center', tables: [], tableId: 1, tablesFile: '', rpm: 12000,
+  machine: 'gordix', origin: 'center', tables: [], tableId: 1, tablesFile: '', zeroPoints: {}, zeroPoint: 0, rpm: 12000,
   tools: DEFAULT_TOOLS, library: DEFAULT_LIBRARY(), pocketTool: 'sed0602-60l', holeTool: 'sed0602-60l', outlineTool: 'sed0602-60l',
   stockActual: {}, fitAllowance: 0, dogbones: false,
   throughExtra: 0.5, safeZ: 2, stepover: 0.4, ramp: false, rampAngle: 10,
@@ -320,6 +330,33 @@ export const currentTable = (cfg: CamSettings): GordixTable =>
 export function gordixFit(t: GordixTable) {
   const r = tableReach(t);
   return { x: r.x, y: r.y, longY: r.y > r.x };
+}
+
+/**
+ * Five zero points to start from: one near the lower-left limit for big sheets, two nearer the middle
+ * for small ones, and one each for long pieces along X and along Y.
+ */
+export function suggestedPoints(t: GordixTable): ZeroPoint[] {
+  const { x, y } = tableReach(t);
+  const far = { x: 20 - x, y: 20 - y };
+  return [far, { x: -x * 0.6, y: -y * 0.6 }, { x: -x * 0.3, y: -y * 0.3 }, { x: far.x, y: -y * 0.2 }, { x: -x * 0.2, y: far.y }]
+    .map((p, i) => ({ id: i + 1, x: Math.round(p.x), y: Math.round(p.y), drill: true, drilled: false }));
+}
+
+/** The selected table's zero points. */
+export const tablePoints = (cfg: CamSettings): ZeroPoint[] => {
+  const t = currentTable(cfg);
+  return cfg.zeroPoints[t.id] ?? suggestedPoints(t);
+};
+
+/** The zero point in use, or null when the stock is centred on the table or the machine has none. */
+export const activePoint = (cfg: CamSettings): ZeroPoint | null =>
+  (cfg.machine === 'gordix' && cfg.origin === 'center' && cfg.zeroPoint ? tablePoints(cfg).find((p) => p.id === cfg.zeroPoint) ?? null : null);
+
+/** The biggest sheet the GORDIX reaches all of, with its lower-left corner at `p` or centred on the table. */
+export function largestSheet(cfg: CamSettings, p: ZeroPoint | null = activePoint(cfg)) {
+  const r = tableReach(currentTable(cfg));
+  return p ? { w: Math.max(0, r.x - p.x), h: Math.max(0, r.y - p.y) } : { w: r.x * 2, h: r.y * 2 };
 }
 
 
@@ -839,10 +876,14 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMo
   if (cfg.machine === 'gordix' && cfg.origin === 'center') {
     const table = currentTable(cfg);
     const r = gordixFit(table);
-    const cx = sheet.w / 2, cy = sheet.h / 2;
+    const point = activePoint(cfg);
+    // The table's centre, in sheet coordinates.
+    const cx = point ? -point.x : sheet.w / 2, cy = point ? -point.y : sheet.h / 2;
     // The firmware checks every point the file reaches, travel included.
     const out = files.some((f) => f.moves.some((m) => Math.abs(m.x - cx) > r.x + 1e-6 || Math.abs(m.y - cy) > r.y + 1e-6));
-    if (out) warnings.push(`Cuts run outside the ${r.x * 2} × ${r.y * 2} mm the GORDIX reaches on table ${table.id}. Use the work area as the sheet and re-pack.`);
+    const most = largestSheet(cfg);
+    if (out && point) warnings.push(`Cuts run past what the GORDIX reaches from zero point ${point.id} on table ${table.id}. The sheet can be ${most.w} × ${most.h} mm there. Pick another zero point, or a smaller sheet and re-pack.`);
+    else if (out) warnings.push(`Cuts run outside the ${r.x * 2} × ${r.y * 2} mm the GORDIX reaches on table ${table.id}. Use the work area as the sheet and re-pack.`);
   }
 
   // A side with pockets only goes no deeper than they do.

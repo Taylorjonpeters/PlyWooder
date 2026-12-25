@@ -1,4 +1,4 @@
-import { currentTable, tableReach, type CamFile, type CamSettings, type Corner, type MachineId, type Move, type SideInfo } from './cam';
+import { activePoint, currentTable, tableReach, type CamFile, type CamSettings, type Corner, type MachineId, type Move, type SideInfo } from './cam';
 import { CORNER_NAME, FLIP_NAME, cornerPoint, zeroCorner } from './twoSided';
 
 /**
@@ -66,14 +66,29 @@ export type WriteContext = {
   moveLines?: number[];
   /** The side of a two-sided job; absent for a one-sided one. */
   side?: SideInfo;
+  /** Header lines for a file that works on the bare table, not on a sheet. Its moves are already in machine coordinates. */
+  bare?: string[];
 };
 
 /**
  * Where X0 Y0 is, in sheet coordinates. A corner origin is the datum corner on a two-sided job, so
- * both sides are zeroed on the same corner of the stock and its exact size doesn't matter.
+ * both sides are zeroed on the same corner of the stock and its exact size doesn't matter. With a zero
+ * point, X0 Y0 stays at the table's centre and the sheet's lower-left corner is at the point.
  */
-export const originPoint = (cfg: CamSettings, sheetW: number, sheetH: number, datum: Corner = 'll') =>
-  (cfg.origin === 'center' ? { x: sheetW / 2, y: sheetH / 2 } : cornerPoint(datum, sheetW, sheetH));
+export const originPoint = (cfg: CamSettings, sheetW: number, sheetH: number, datum: Corner = 'll') => {
+  const point = activePoint(cfg);
+  if (point) return { x: -point.x, y: -point.y };
+  return cfg.origin === 'center' ? { x: sheetW / 2, y: sheetH / 2 } : cornerPoint(datum, sheetW, sheetH);
+};
+
+/** The header line that says where a centre origin is, and what Z0 is. */
+function centreLine(cfg: CamSettings, w: number, h: number, z0: string) {
+  const point = activePoint(cfg), table = currentTable(cfg);
+  const where = point
+    ? `X0 Y0 = centre of the table. The ${n(w)} x ${n(h)} mm sheet's lower-left corner is in the corner square at zero point ${point.id}, X${n(point.x)} Y${n(point.y)}`
+    : `X0 Y0 = centre of the ${n(w)} x ${n(h)} mm sheet`;
+  return `; Origin: ${where}${z0 ? `, Z0 = ${z0}` : ''}${cfg.machine === 'gordix' ? `. GORDIX table ${table.id} (S ${n(table.S)} x W ${n(table.W)} mm)` : ''}`;
+}
 
 /** The header lines that say which side this is and which way round the stock lies. */
 function sideLines(side: SideInfo | undefined): string[] {
@@ -108,9 +123,10 @@ export function writeGcode(file: CamFile, ctx: WriteContext): string {
   const { cfg } = ctx;
   const m = MACHINES[cfg.machine];
   const c = coord(m);
-  const { at, table } = machineFrame(cfg, ctx.sheetW, ctx.sheetH, zeroCorner(ctx.side));
+  const { at: place, table } = machineFrame(cfg, ctx.sheetW, ctx.sheetH, zeroCorner(ctx.side));
+  const at: typeof place = ctx.bare ? (mv) => ({ x: mv.x, y: mv.y }) : place;
   const cornerName = ctx.side ? `${CORNER_NAME[zeroCorner(ctx.side)!]}${ctx.side.pins ? '' : ' (datum)'}` : 'lower-left';
-  const table0 = ctx.side?.side === 'table';
+  const table0 = !!ctx.bare || ctx.side?.side === 'table';
   const top = table0 ? 'top of the bare table' : 'top of material';
   // An air cut raises the whole job. The GORDIX refuses any Z above +3, so there it stays at the
   // safe height instead: the bit traces every path in the air and never goes down.
@@ -124,7 +140,7 @@ export function writeGcode(file: CamFile, ctx: WriteContext): string {
   const rapidF = () => (m.rapidF === null ? '' : fWord(m.rapidF));
 
   line(`; PlyWooder: ${clean(ctx.title)}, file ${ctx.index} of ${ctx.count}`);
-  for (const s of sideLines(ctx.side)) line(s);
+  for (const s of ctx.bare ?? sideLines(ctx.side)) line(s);
   if (file.kind === 'laser') {
     line('; Laser: mark part labels. Run this first, before any cutting.');
   } else {
@@ -136,8 +152,9 @@ export function writeGcode(file: CamFile, ctx: WriteContext): string {
     if (lift > 0) line(`; AIR CUT: everything is raised ${n(lift)} mm. Nothing touches the material.`);
     if (flat) line(`; AIR CUT: Z stays at the ${n(Math.max(0.5, cfg.safeZ))} mm safe height. Nothing touches the material.`);
   }
-  line(cfg.origin === 'center'
-    ? `; Origin: X0 Y0 = centre of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm sheet${file.kind === 'router' ? `, Z0 = ${top}` : ''}${cfg.machine === 'gordix' ? `. GORDIX table ${table.id} (S ${n(table.S)} x W ${n(table.W)} mm)` : ''}`
+  line(ctx.bare ? `; Origin: X0 Y0 = centre of the table, Z0 = ${top}. GORDIX table ${table.id} (S ${n(table.S)} x W ${n(table.W)} mm)`
+    : cfg.origin === 'center'
+    ? centreLine(cfg, ctx.sheetW, ctx.sheetH, file.kind === 'router' ? top : '')
     : `; Origin: X0 Y0 = ${cornerName} corner of the sheet${file.kind === 'router' ? `, Z0 = ${top}` : ''}`);
   line('G21');
   line('G90');
@@ -215,7 +232,7 @@ export function writeBoundsGcode(files: CamFile[], ctx: Omit<WriteContext, 'inde
   const m = MACHINES[cfg.machine];
   const c = coord(m);
   if (!hasCuts(files)) return null;
-  const { at, table } = machineFrame(cfg, ctx.sheetW, ctx.sheetH, zeroCorner(ctx.side));
+  const { at } = machineFrame(cfg, ctx.sheetW, ctx.sheetH, zeroCorner(ctx.side));
   const name = CORNER_NAME[ctx.side?.datum ?? 'll'];
   const corner = at(cornerPoint(ctx.side?.datum ?? 'll', ctx.sheetW, ctx.sheetH));
   const z = Math.max(0.5, cfg.safeZ);
@@ -227,7 +244,7 @@ export function writeBoundsGcode(files: CamFile[], ctx: Omit<WriteContext, 'inde
     `; Line the stock's ${ctx.side ? 'datum ' : ''}corner up under the bit. Nothing is cut: Z stays at safe height, spindle and laser off.`,
     '; Zero X, Y and Z exactly as for the cutting files.',
     cfg.origin === 'center'
-      ? `; Origin: X0 Y0 = centre of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm sheet, Z0 = top of material${cfg.machine === 'gordix' ? `. GORDIX table ${table.id} (S ${n(table.S)} x W ${n(table.W)} mm)` : ''}`
+      ? centreLine(cfg, ctx.sheetW, ctx.sheetH, 'top of material')
       : `; Origin: X0 Y0 = ${CORNER_NAME[zeroCorner(ctx.side) ?? 'll']} corner of the sheet, Z0 = top of material`,
     'G21',
     'G90',
@@ -259,12 +276,12 @@ export function stockEdgeReach(cfg: CamSettings, sheetW: number, sheetH: number)
   if (cfg.machine !== 'gordix' || cfg.origin !== 'center') return null;
   const { at, table } = machineFrame(cfg, sheetW, sheetH);
   const reach = tableReach(table);
-  const halfX = sheetW / 2, halfY = sheetH / 2;
-  const over = Math.max(halfX - reach.x, halfY - reach.y);
+  const corners = stockCorners(at, sheetW, sheetH);
+  const over = Math.max(...corners.map((p) => Math.max(Math.abs(p.x) - reach.x, Math.abs(p.y) - reach.y)));
   if (over <= 1e-6) return null;
   const area = { w: reach.x * 2, h: reach.y * 2 };
   const lx = reach.x - PEN_REACH_MARGIN, ly = reach.y - PEN_REACH_MARGIN;
-  const [ll, lr, ur, ul] = stockCorners(at, sheetW, sheetH);
+  const [ll, lr, ur, ul] = corners;
   const edges: Seg[] = [];
   // Around the stock: bottom, right, top, left. An edge past the reach is left out; one that runs
   // past it at its ends is cut short.
@@ -304,7 +321,7 @@ export function writePenBoundsGcode(files: CamFile[], ctx: Omit<WriteContext, 'i
   const m = MACHINES[cfg.machine];
   const c = coord(m);
   if (!hasCuts(files)) return null;
-  const { at, table } = machineFrame(cfg, ctx.sheetW, ctx.sheetH, zeroCorner(ctx.side));
+  const { at } = machineFrame(cfg, ctx.sheetW, ctx.sheetH, zeroCorner(ctx.side));
   const [ll, lr, ur, ul] = stockCorners(at, ctx.sheetW, ctx.sheetH);
   const tick = Math.min(PEN_TICK, lr.x - ll.x);
   const reach = stockEdgeReach(cfg, ctx.sheetW, ctx.sheetH);
@@ -326,7 +343,7 @@ export function writePenBoundsGcode(files: CamFile[], ctx: Omit<WriteContext, 'i
     '; Zero X and Y exactly as for the cutting files, and Z with the pen tip just touching the material.',
     `; The pen draws at Z${n(down)}, pressing ${n(-down)} mm into the surface: a spring-loaded holder gives it room.`,
     cfg.origin === 'center'
-      ? `; Origin: X0 Y0 = centre of the ${n(ctx.sheetW)} x ${n(ctx.sheetH)} mm sheet, Z0 = pen tip on the material${cfg.machine === 'gordix' ? `. GORDIX table ${table.id} (S ${n(table.S)} x W ${n(table.W)} mm)` : ''}`
+      ? centreLine(cfg, ctx.sheetW, ctx.sheetH, 'pen tip on the material')
       : `; Origin: X0 Y0 = ${CORNER_NAME[zeroCorner(ctx.side) ?? 'll']} corner of the sheet, Z0 = pen tip on the material`,
     'G21',
     'G90',

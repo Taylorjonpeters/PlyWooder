@@ -27,8 +27,10 @@ export type SimJob = {
   pins?: { at: { x: number; y: number }[]; diameter: number; length: number; depth: number; table: CamFile };
   /** Side A's files, then side B's. */
   sides: [CamFile[], CamFile[]];
-  /** Cable anchors, half the distance apart along X and Y from the sheet's centre. */
+  /** Cable anchors, half the distance apart along X and Y, about `centre`. */
   anchors: { x: number; y: number };
+  /** The table's centre, in sheet coordinates. */
+  centre: { x: number; y: number };
   /** How far from the sheet's centre the stock can carry the machine (stockSupport), or null when that doesn't limit it. */
   support?: { x: number; y: number } | null;
 };
@@ -115,7 +117,7 @@ export class CutSim {
     this.buildStock();
     this.buildBench();
     this.machine.setAnchors([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) =>
-      new THREE.Vector3(w / 2 + x * job.anchors.x, h / 2 + y * job.anchors.y, t + 22)));
+      new THREE.Vector3(job.centre.x + x * job.anchors.x, job.centre.y + y * job.anchors.y, t + 22)));
     this.group.add(this.machine.object);
     this.box = new THREE.Box3(new THREE.Vector3(-BOARD, -BOARD, 0), new THREE.Vector3(w + BOARD, h + BOARD, t));
   }

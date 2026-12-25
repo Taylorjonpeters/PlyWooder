@@ -1,9 +1,9 @@
 import {
-  gordixFit, currentTable, stockKey, DEFAULT_TOOLS, MACHINE_LABELS,
+  activePoint, gordixFit, currentTable, stockKey, DEFAULT_TOOLS, MACHINE_LABELS,
   type CamJob, type CamSettings, type Corner, type Move, type Tool,
 } from './cam';
 import { stockEdgeReach, estimateSeconds, cutLength, originPoint, MACHINES } from './gcode';
-import { CORNERS, CORNER_NAME, FLIP_NAME, cornerPoint, flipCorner, pinLength, planSides, zeroCorner, type SideJob } from './twoSided';
+import { CORNERS, CORNER_NAME, FLIP_NAME, cornerPoint, datumOf, flipCorner, pinLength, planSides, zeroCorner, type SideJob } from './twoSided';
 import { alignSquareHeight, alignSquareStl } from './alignSquare';
 import { tip } from './tip';
 import { BitLibraryModal } from './bitLibraryView';
@@ -346,13 +346,13 @@ export class CamWorkspace {
     const pad = Math.max(w, h) * 0.03;
     const parts: string[] = [];
     parts.push(`<rect class="sheetRect" x="0" y="0" width="${w}" height="${h}"/>`);
+    const info = this.sides[this.sideIndex].info;
+    const { x: ox, y: oy } = originPoint(cfg, w, h, zeroCorner(info));
     if (cfg.machine === 'gordix' && cfg.origin === 'center') {
       const r = gordixFit(currentTable(cfg));
-      parts.push(`<rect class="reach" x="${(w / 2 - r.x).toFixed(1)}" y="${(h / 2 - r.y).toFixed(1)}" width="${r.x * 2}" height="${r.y * 2}"><title>GORDIX work area</title></rect>`);
+      parts.push(`<rect class="reach" x="${(ox - r.x).toFixed(1)}" y="${y(oy + r.y)}" width="${r.x * 2}" height="${r.y * 2}"><title>GORDIX work area</title></rect>`);
     }
-    const info = this.sides[this.sideIndex].info;
     this.$('camKeyPin').hidden = !info?.pins;
-    const { x: ox, y: oy } = originPoint(cfg, w, h, zeroCorner(info));
     parts.push(`<g class="origin"><line x1="${ox - pad}" y1="${y(oy)}" x2="${ox + pad}" y2="${y(oy)}"/><line x1="${ox}" y1="${y(oy - pad)}" x2="${ox}" y2="${y(oy + pad)}"/></g>`);
     const path = (p: { x: number; y: number }[]) => 'M' + p.map((q) => `${q.x.toFixed(1)},${y(q.y)}`).join('L') + 'Z';
     parts.push(`<path class="camPart" d="${this.job!.parts.flat().map((r) => [r.outer, ...r.holes].map(path).join('')).join('')}"/>`);
@@ -491,7 +491,7 @@ export class CamWorkspace {
         </div>
         <p class="hint jobSummary"><b>${gordix ? `GORDIX · Table ${table.id}` : MACHINE_LABELS.grbl}</b>${sheet0 ? ` · ${this.len(sheet0.w, false)} × ${this.len(sheet0.h)} sheet` : ''}</p>
         <label>Origin (X0 Y0)<select data-k="origin">
-          <option value="center" ${c.origin === 'center' ? 'selected' : ''}>Centre of the sheet</option>
+          <option value="center" ${c.origin === 'center' ? 'selected' : ''}>${activePoint(c) ? `Table centre, stock at zero point ${c.zeroPoint}` : 'Centre of the sheet'}</option>
           <option value="corner" ${c.origin === 'corner' ? 'selected' : ''}>${c.twoSided ? 'Datum corner' : 'Lower-left corner'}</option>
         </select></label>
         ${gordix ? '' : numIn('rpm', 'Spindle RPM', 0, '100', '0 leaves the spindle command out.')}
@@ -565,11 +565,12 @@ export class CamWorkspace {
   private pinSteps(c: CamSettings) {
     const stock = this.job?.stock ?? 18;
     const { max, shop } = pinLength(stock, c);
+    const point = activePoint(c);
     return `<b>Pins line up the flip, so the stock doesn't have to be square.</b>
       <ol>
         <li>Run the table file on the bare table.</li>
-        <li>Lay the stock over the holes, fix it down and run side A. It drills the same holes through the stock.</li>
-        <li>Turn the stock over, push the pins through it into the table, zero Z and run side B.</li>
+        <li>${point ? `Stand the corner square at zero point ${point.id}, push the stock into it` : 'Lay the stock over the holes'}, fix it down and run side A. It drills the same holes through the stock.</li>
+        <li>${point ? 'Lift the square off. ' : ''}Turn the stock over, push the pins through it into the table, zero Z and run side B.</li>
       </ol>
       <p>Pins: <b>${num(c.pinDiameter)} × ${shop ? `${shop} mm` : `${max} mm, cut to length`}</b>. Longer than ${max} mm and they reach the top of ${num(stock)} mm stock, in the machine's way.</p>
       <p><b>Don't zero X or Y again until side B is done.</b>${c.machine === 'gordix' ? ' Leave the GORDIX switched on too: it loses its position when the power goes off.' : ''}</p>`;
@@ -587,15 +588,16 @@ export class CamWorkspace {
     const head = `<h2>Two-sided ${tip('Cuts both faces of the sheet: side A, turn it over, then side B. Pockets on the back of a part are cut on side B.')}</h2>
       <label class="check"><input type="checkbox" data-k="twoSided" ${on ? 'checked' : ''}/> Machine both sides</label>`;
     if (!on) return `<section>${head}</section>`;
-    const landed = flipCorner(c.datum, c.flip);
+    const point = activePoint(c), datum = datumOf(c);
+    const landed = flipCorner(datum, c.flip);
     const through = (v: CamSettings['throughSide'], label: string) => `<option value="${v}" ${v === c.throughSide ? 'selected' : ''}>${label}</option>`;
     // Both little sheets keep the real sheet's shape, within reason for a sidebar.
     const ratio = Math.min(2.2, Math.max(0.6, w / h)).toFixed(3);
-    const corner = (k: Corner) => `<button type="button" class="corner ${k} ${k === c.datum ? 'on' : ''}" data-datum="${k}" aria-pressed="${k === c.datum}" aria-label="${CORNER_NAME[k]} corner"></button>`;
+    const corner = (k: Corner) => `<button type="button" class="corner ${k} ${k === datum ? 'on' : ''}" data-datum="${k}" aria-pressed="${k === datum}" ${point ? 'disabled' : ''} aria-label="${CORNER_NAME[k]} corner"></button>`;
     return `<section>${head}
       <span class="fieldLabel">Datum corner ${tip('One corner of the stock that both sides are lined up on. Mark it on the wood: it is the same corner after the flip, in a new place on the machine.')}</span>
       <div class="datumPick">
-        <div><div class="miniSheet" style="aspect-ratio:${ratio}" role="group" aria-label="Datum corner on side A">${CORNERS.map(corner).join('')}</div><small>Side A: pick a corner</small></div>
+        <div><div class="miniSheet" style="aspect-ratio:${ratio}" role="group" aria-label="Datum corner on side A">${CORNERS.map(corner).join('')}</div><small>Side A: ${point ? `in the square at zero point ${point.id}` : 'pick a corner'}</small></div>
         <svg class="ico" aria-hidden="true"><use href="#i-arrow" /></svg>
         <div><div class="miniSheet back flip-${c.flip}" style="aspect-ratio:${ratio}" role="img" aria-label="On side B the datum is ${CORNER_NAME[landed]}"><i class="corner on ${landed}"></i></div><small>Side B: ${CORNER_NAME[landed]}</small></div>
       </div>
