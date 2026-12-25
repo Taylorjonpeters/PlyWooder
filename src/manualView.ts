@@ -26,6 +26,8 @@ export type ManualHost = {
   /** Disabled parts, which other parts needn't keep clear of, and a way to disable one. */
   off: () => ReadonlySet<string>;
   disable: (key: string) => void;
+  /** Only note a part as disabled or not; the caller then shows the change. */
+  markOff: (key: string, off: boolean) => void;
   choicesKey: () => string;
   /** The chosen parts by thickness, not laid out. */
   freshGroups: () => MaterialGroup[];
@@ -40,7 +42,9 @@ export type ManualHost = {
 };
 
 /** `settingsKey` is what `packed` was last worked out for; '' means it needs doing. */
-type Entry = { packed: Packed; settingsKey: string; problems: Problem[]; undo: MaterialGroup[][]; lastEdit: string };
+type Entry = { packed: Packed; settingsKey: string; problems: Problem[]; undo: Step[]; lastEdit: string };
+/** What Undo goes back to: the layout, and whether a part was disabled if that changed too. */
+type Step = { groups: MaterialGroup[]; part?: { key: string; off: boolean } };
 type Drag = {
   key: string; pointer: number; svg: SVGSVGElement; card: HTMLElement; from: { gi: number; si: number }; start: Xform;
   /** Where on the part it was picked up, from the part's own origin, mm. */
@@ -194,9 +198,34 @@ export class ManualView {
   /** `tag` joins a run of the same small edit, such as nudges, into one undo step. */
   private commit(entry: Entry, groups: MaterialGroup[], tag = '') {
     if (groups === entry.packed.groups) return;
-    if (!tag || tag !== entry.lastEdit) entry.undo = [...entry.undo, entry.packed.groups].slice(-UNDO_LIMIT);
+    if (!tag || tag !== entry.lastEdit) entry.undo = [...entry.undo, { groups: entry.packed.groups }].slice(-UNDO_LIMIT);
     entry.lastEdit = tag;
     this.put(entry, groups);
+    this.host.changed();
+  }
+
+  /** A part is about to be disabled or enabled: keep what Undo needs. */
+  remember(key: string, wasOff: boolean, entry = this.editable()) {
+    if (!entry) return;
+    entry.undo = [...entry.undo, { groups: entry.packed.groups, part: { key, off: wasOff } }].slice(-UNDO_LIMIT);
+    entry.lastEdit = '';
+  }
+
+  /**
+   * A disabled part dropped on a sheet. From Auto this starts Manual with the layout on screen; an
+   * earlier hand-placed layout of these parts is then one Undo away.
+   */
+  drop(key: string, si: number, xform: Xform) {
+    const shown = this.host.shown();
+    if (!shown) return;
+    const s = this.host.settings(), id = this.keyFor(s.mode);
+    const entry = this.store.get(id) ?? { packed: shown, settingsKey: '', problems: [], undo: [], lastEdit: '' };
+    this.store.set(id, entry);
+    this.on[s.mode] = true;
+    this.remember(key, true, entry);
+    this.host.markOff(key, false);
+    this.put(entry, placePart(shown.groups, key, si, xform, s));
+    this.selected = key;
     this.host.changed();
   }
 
@@ -252,9 +281,10 @@ export class ManualView {
     const s = this.host.settings(), x = at.placement.xform, others = this.othersOn(at, at.si);
     const here = settle(at.item, x, roomFor(at.item, x.rot, others, at.items, s), others, at.items, s);
     this.selected = key;
-    if (here && here.tx === x.tx && here.ty === x.ty) { this.host.changed(); return; }
-    if (here) this.place(at.si, here);
-    else this.place(at.sheets.length, clearSpot(at.item, x, [], at.items, s) ?? x);
+    // Part of the same step as enabling it, so not a commit of its own.
+    this.put(entry, here ? placePart(entry.packed.groups, key, at.si, here, s)
+      : placePart(entry.packed.groups, key, at.sheets.length, clearSpot(at.item, x, [], at.items, s) ?? x, s));
+    this.host.changed();
   }
 
   private undo() {
@@ -264,7 +294,8 @@ export class ManualView {
     entry.undo = entry.undo.slice(0, -1);
     entry.lastEdit = '';
     // The settings may have changed since, so work it out again.
-    this.put(entry, deriveGroups(last, this.host.settings()));
+    if (last.part) this.host.markOff(last.part.key, last.part.off);
+    this.put(entry, deriveGroups(last.groups, this.host.settings()));
     this.host.changed();
   }
 

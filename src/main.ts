@@ -26,6 +26,7 @@ import { gordixBadge } from './gordixBadge';
 import { ManualView } from './manualView';
 import { withoutParts } from './manualLayout';
 import { openPartMenu } from './partMenu';
+import { PartTray, trayHtml } from './partTray';
 import { bbox, offsetRegions, subtract, type Poly, type Pt } from './geom';
 import type { CutNetwork } from './cutpaths';
 import { PROJECT_EXT, autosaveSource, autosaveView, clearAutosave, decodeProject, encodeProject, readAutosave, type Project, type ProjectSource } from './project';
@@ -492,11 +493,16 @@ function shownGroups(): MaterialGroup[] {
 /** Sheets with something to cut. */
 const usedSheets = (g: MaterialGroup) => g.result?.sheets.filter((sh) => sh.placements.length).length ?? 0;
 
-/** Disable or enable one part where it lies. The other parts stay put. */
-function setOff(key: string, off: boolean) {
+function markOff(key: string, off: boolean) {
   // A new set each time, so anything worked out from the old one is seen to be out of date.
   state.off = new Set(state.off);
   if (off) state.off.add(key); else state.off.delete(key);
+}
+
+/** Take one part off its sheet, or put it back. The other parts stay put. */
+function setOff(key: string, off: boolean) {
+  manual.remember(key, !off);
+  markOff(key, off);
   settingsChanged();
   if (!off) manual.enabled(key);
 }
@@ -508,6 +514,7 @@ const manual = new ManualView({
   settingsKey: () => `${packKey(nestSettings())} ${[...state.off]}`,
   off: () => state.off,
   disable: (key) => setOff(key, true),
+  markOff,
   choicesKey,
   freshGroups: () => groupItems(state.parts, state.choices),
   shown: () => (state.busy || isOutdated() ? null : state.shown),
@@ -672,17 +679,26 @@ function bindControls() {
   $('openGcode').addEventListener('click', () => showTab('gcode'));
   $('openVisualize').addEventListener('click', () => showTab('visualize'));
   $('toLayout').addEventListener('click', () => showTab('sheets'));
-  $('sheets').addEventListener('contextmenu', (e) => {
-    const el = (e.target as Element).closest<SVGElement>('[data-key], [data-off-key]');
+  // Right-click a part to disable it, or one in the disabled list (a plain click does there too) to put it back.
+  const partMenu = (e: MouseEvent, within: string) => {
+    const el = (e.target as Element).closest<HTMLElement | SVGElement>(within);
     if (!el || state.busy || isOutdated()) return;
     e.preventDefault();
     const off = !!el.dataset.offKey, key = el.dataset.offKey ?? el.dataset.key!;
     const [id, copy] = key.split('#').map(Number);
-    // The menu key has no pointer position, so it opens on the part.
+    const name = `${state.parts[id].name}${copy ? ` #${copy + 1}` : ''}`;
+    // The keyboard has no pointer position, so its menu opens on the part.
     const r = el.getBoundingClientRect(), atPart = !e.clientX && !e.clientY;
     openPartMenu(atPart ? r.left + r.width / 2 : e.clientX, atPart ? r.top + r.height / 2 : e.clientY,
-      `${off ? 'Enable' : 'Disable'} ${state.parts[id].name}${copy ? ` #${copy + 1}` : ''}`, () => setOff(key, !off));
+      off ? `Put ${name} back` : `Disable ${name}`, () => setOff(key, !off));
+  };
+  $('sheets').addEventListener('contextmenu', (e) => partMenu(e, '[data-key], [data-off-key]'));
+  new PartTray($('sheets'), {
+    layout: () => (state.busy || isOutdated() ? null : state.shown),
+    off: () => state.off,
+    drop: (key, si, xform) => manual.drop(key, si, xform),
   });
+  $('sheets').addEventListener('click', (e) => partMenu(e, '[data-off-key]'));
   $('exportAll').addEventListener('click', () => {
     const all = shownGroups().flatMap((g, gi) => (g.result?.sheets ?? []).flatMap((sh, si) => (sh.placements.length ? [dxfSheet(gi, si)] : [])));
     download(`${baseName()}_all-sheets.dxf`, toDxf(all, s.dxfUnits), 'application/dxf');
@@ -1195,11 +1211,6 @@ function sheetSvg(shapes: PlacedShape[], cuts: ThroughCut[], net?: CutNetwork, g
   out.push(`<svg viewBox="${-pad} ${-pad} ${W + 2 * pad} ${H + 2 * pad}" role="img" aria-label="Sheet layout"${net ? ' class="cutsOn"' : ''}>`);
   out.push(`<rect class="sheetRect" x="0" y="0" width="${W}" height="${H}"/>`);
   if (s.edgeMargin > 0) out.push(`<rect class="marginRect" x="${s.edgeMargin}" y="${s.edgeMargin}" width="${W - 2 * s.edgeMargin}" height="${H - 2 * s.edgeMargin}"/>`);
-  for (const sh of off) {
-    const name = sh.part.name + (sh.copy ? ` #${sh.copy + 1}` : '');
-    out.push(`<path class="offPiece" data-off-key="${sh.key}" d="${sh.regions.map((r) => [r.outer, ...r.holes].map(d).join('')).join('')}"><title>${esc(name)} is disabled and won't be cut. Right-click to enable it.</title></path>`);
-    out.push(`<text class="offLbl" x="${sh.label.x.toFixed(1)}" y="${y(sh.label.y)}" font-size="${Math.max(10, sh.label.size * 0.8).toFixed(1)}" text-anchor="middle">${esc(name)} (off)</text>`);
-  }
   for (const sh of shapes) {
     const path = sh.regions.map((r) => [r.outer, ...r.holes].map(d).join('')).join('');
     out.push(`<path class="piece" data-part="${sh.part.id}" data-key="${sh.key}" d="${path}"><title>${esc(sh.part.name)} — ${fmtLen(sh.part.w, s.units, false)} × ${fmtLen(sh.part.h, s.units)}</title></path>`);
@@ -1239,8 +1250,8 @@ function sheetSvg(shapes: PlacedShape[], cuts: ThroughCut[], net?: CutNetwork, g
   // The machine's X and Y from the sheet's lower-left corner: the sheet's X is the machine's X.
   out.push(axesSvg({ x: -pad * 0.5, y: H + pad * 0.5 }, [1, 0], [0, -1], pad));
   out.push('</svg>');
-  if (!gordix) return out.join('');
-  return `<div class="sheetFig">${out.join('')}${gordixBadge()}</div>`;
+  if (!gordix && !off.length) return out.join('');
+  return `<div class="sheetFig">${out.join('')}<div class="sheetSide">${gordix ? gordixBadge() : ''}${trayHtml(off)}</div></div>`;
 }
 
 function onSeg(a: Pt, b: Pt, p: Pt) {

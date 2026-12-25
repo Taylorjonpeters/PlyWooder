@@ -311,9 +311,18 @@ details.collapse > .parts { margin-top: var(--sp-2); }
 /* A layout that no longer matches the settings: shown, but dimmed and not exportable. */
 #sheets.stale { opacity: 0.45; transition: opacity 0.15s; }
 
-/* A disabled part: where it was, but not cut. */
-svg .offPiece { fill: var(--sheet); fill-rule: evenodd; stroke: var(--muted); stroke-width: 1.5px; stroke-dasharray: 5 4; cursor: context-menu; }
-svg .offLbl { fill: var(--muted); font-weight: 500; pointer-events: none; }
+/* Disabled parts, listed under the compass beside the sheet they came off (partTray.ts). */
+.sheetSide { flex: none; display: flex; flex-direction: column; gap: var(--sp-2); width: 122px; }
+.partTray { display: grid; gap: var(--sp-1); max-height: 50vh; overflow-y: auto; padding: var(--sp-2); border: 1px dashed var(--field-line); border-radius: var(--r-ctl); font-size: var(--fs-xs); }
+.partTray > b { color: var(--muted); font-weight: 600; }
+.trayPart { display: grid; justify-items: center; gap: 2px; padding: var(--sp-1); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--panel); font-size: var(--fs-xs); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.trayPart:hover { border-color: var(--accent); }
+.trayPart span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheetCard .trayPart svg, .trayPart.float svg { width: 100%; height: 44px; }
+.trayPart path { fill: var(--wood); stroke: var(--cut); stroke-width: 1px; fill-rule: evenodd; }
+.trayPart.taken { opacity: 0.4; }
+.trayPart.float { position: fixed; z-index: 20; width: 100px; transform: translate(-50%, -50%); pointer-events: none; box-shadow: 0 4px 16px rgb(0 0 0 / 0.25); }
+svg .trayGhost { fill: color-mix(in srgb, var(--wood) 75%, transparent); stroke: var(--accent); stroke-width: 3px; fill-rule: evenodd; pointer-events: none; }
 .partMenu { position: fixed; z-index: 20; padding: var(--sp-1); background: var(--panel); border: 1px solid var(--field-line); border-radius: var(--r-ctl); box-shadow: 0 4px 16px rgb(0 0 0 / 0.25); }
 .partMenu button { min-height: var(--control-h-sm); border: 0; background: none; padding: 0 var(--sp-3); border-radius: var(--r-ctl); font-size: var(--fs-sm); cursor: pointer; }
 .partMenu button:hover { background: var(--bg); }
