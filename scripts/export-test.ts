@@ -102,13 +102,13 @@ test('names sorted as a folder sorts them are in the order the run sheet runs th
 });
 test('a name starts with its number and what the file is, and its start alone tells it from the others', () => {
   const start: Record<string, RegExp> = {
-    cut: /^[1-9]0_(cut|sideA|sideB|labels[AB]?)_/, table: /^[1-9]0_table_/, bounds: /^\d[1-9]_bounds[AB]?_/, pen: /^\d[1-9]_penA?_/, air: /^\d[1-9]_air[AB]?_/,
+    cut: /^0[1-9]0_(cut|sideA|sideB|labels[AB]?)_/, table: /^0[1-9]0_table_/, bounds: /^0\d[1-9]_bounds[AB]?_/, pen: /^0\d[1-9]_penA?_/, air: /^0\d[1-9]_air[AB]?_/,
   };
   for (const c of CASES) {
     const { input } = full(c);
     for (const i of input.picked) if (!start[i.kind].test(i.fileName) || !i.fileName.endsWith('_18mm_box.gcode') || !/_s1(_|$)/.test(i.fileName.slice(0, 15))) throw new Error(i.fileName);
     same(new Set(input.picked.map((i) => i.fileName.slice(0, 15))).size, input.picked.length);
-    for (const i of input.picked) if (['table', 'cut', 'air'].includes(i.kind) && i.bit !== 'laser' && !i.fileName.slice(0, 15).includes('_6mm')) throw new Error(`no bit in ${i.fileName.slice(0, 15)}`);
+    for (const i of input.picked) if (['table', 'cut', 'air'].includes(i.kind) && i.bit !== 'laser' && !i.fileName.slice(0, 15).includes('_6m')) throw new Error(`no bit in ${i.fileName.slice(0, 15)}`);
   }
 });
 test('the GORDIX run sheet gives a router speed for the bit once, before the first cut, and again only when it changes', () => {
@@ -123,7 +123,7 @@ test('the GORDIX run sheet gives a router speed for the bit once, before the fir
 });
 test('the usual files count up in tens without gaps', () => {
   const { input } = full({ twoSided: true, pins: true }, (id) => id === 'table' || id.startsWith('cut'));
-  same(input.picked.map((i) => i.fileName.split('_')[0]), input.picked.map((_, i) => String((i + 1) * 10)));
+  same(input.picked.map((i) => i.fileName.split('_')[0]), input.picked.map((_, i) => String((i + 1) * 10).padStart(3, '0')));
 });
 test('with pins, X and Y are zeroed once, before the table is drilled', () => {
   for (const origin of ['center', 'corner'] as const) {
@@ -147,7 +147,7 @@ test('leaving the table or a side out is said on the run sheet', () => {
   const { cfg, input, sections } = full({ twoSided: true, pins: true }, (id) => id.startsWith('cut-a'));
   has(sections[0].steps.some((s) => /table file is not in this export/.test(s.text)), 'no note about the table');
   const html = runSheetHtml('a <b> & c', [input], cfg);
-  has(/Not in this export:.*<code>\d\d_sideB_/.test(html), 'side B not listed as missing');
+  has(/Not in this export:.*<code>\d\d\d_sideB_/.test(html), 'side B not listed as missing');
   has(html.includes('a &lt;b&gt; &amp; c') && !html.includes('a <b>'), 'name not escaped');
 });
 
