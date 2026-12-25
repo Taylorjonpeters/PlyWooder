@@ -602,6 +602,8 @@ svg.wand .spark { fill: currentColor; stroke: none; }
 .simCaption { flex: none; min-width: 150px; font-size: var(--fs-sm); color: var(--ink); }
 .simCaption[hidden], .player select[hidden] { display: none; }
 .squareWarn p { margin: var(--sp-1) 0 0; }
+.pinInfoBtn { margin-top: var(--sp-2); justify-self: start; }
+.pinInfo:not(.open) { display: none; }
 #camSvg .mv.pin { stroke: var(--shared); }
 #camSvg .pinDot { fill: color-mix(in srgb, var(--shared) 35%, transparent); stroke: var(--shared); stroke-width: 1.5px; }
 .op.pin { background: var(--shared); }
