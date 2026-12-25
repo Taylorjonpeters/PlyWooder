@@ -24,7 +24,7 @@ import { saveFiles } from './save';
 import { showWhatsNew, versionLabel, whatsNewOnUpdate } from './whatsNew';
 import { gordixBadge } from './gordixBadge';
 import { ManualView } from './manualView';
-import { withoutParts } from './manualLayout';
+import { noteOff, withoutParts } from './manualLayout';
 import { openPartMenu } from './partMenu';
 import { PartTray, trayHtml } from './partTray';
 import { bbox, offsetRegions, subtract, type Poly, type Pt } from './geom';
@@ -77,7 +77,8 @@ const DEFAULTS: Settings = {
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const STORE = 'plywooder.settings.v1';
 
-type Packed = { settings: NestSettings; groups: MaterialGroup[] };
+/** `leftOut`: parts that were disabled when it was packed, so it has no place for them. */
+type Packed = { settings: NestSettings; groups: MaterialGroup[]; leftOut?: Set<string> };
 type Tab = 'sheets' | '3d' | 'gcode' | 'visualize';
 
 /** Saved CAM settings over the defaults, with fresh copies of the nested lists. */
@@ -132,6 +133,8 @@ const state = {
   cache: new Map<string, Packed>(),
   /** Parts disabled on their sheets, by placement key: they keep their place but aren't cut. */
   off: new Set<string>(),
+  /** Back in Auto from Manual, and not packed since: offer to pack again. */
+  backToAuto: false,
   busy: false,
   tab: 'sheets' as Tab,
   autoplayPending: false,
@@ -306,6 +309,7 @@ function loadParts(parts: Part[]) {
   state.choices = new Map(parts.map((p) => [p.id, { include: p.isPanel, qty: 1 }]));
   state.cache.clear();
   manual.clear();
+  state.backToAuto = false;
   state.off = new Set();
   state.shown = null;
   $('fileName').textContent = state.fileName;
@@ -377,12 +381,21 @@ function packKey(s: NestSettings): string {
   ]);
 }
 
+/** The packed layout for the current settings, unless a part it has no place for is wanted again. */
+function cached(): Packed | undefined {
+  const hit = state.cache.get(packKey(nestSettings()));
+  return hit && [...(hit.leftOut ?? [])].every((k) => state.off.has(k)) ? hit : undefined;
+}
+
+/** The chosen parts to pack, by thickness, without the disabled ones. */
+const partsToPack = () => groupItems(state.parts, state.choices).map((g) => ({ ...g, items: g.items.filter((it) => !state.off.has(it.key)) }));
+
 /** Called after any change to a packing setting or part choice. */
 function settingsChanged() {
   saveSettings();
   if (!state.parts.length) return;
   // Parts placed by hand stay where they are, checked against the new settings.
-  const hit = manual.current() ?? state.cache.get(packKey(nestSettings()));
+  const hit = manual.current() ?? cached();
   if (hit) { state.shown = hit; render(); }
   updateRepack();
 }
@@ -391,7 +404,7 @@ function settingsChanged() {
 function isOutdated(): boolean {
   if (!state.parts.length || !state.packRequested) return false;
   const byHand = manual.current();
-  return byHand ? state.shown !== byHand : !state.cache.has(packKey(nestSettings()));
+  return byHand ? state.shown !== byHand : !cached();
 }
 
 /** True when the layout on screen must not be cut or exported: out of date, or parts placed by hand clash. */
@@ -404,8 +417,14 @@ const isStale = (): boolean => isOutdated() || manual.blocked();
 function updateRepack() {
   const stale = isOutdated();
   $('packPrompt').hidden = !state.parts.length || state.packRequested;
-  $('staleBar').hidden = !stale || state.busy;
-  $('staleText').innerHTML = manual.owns(state.shown)
+  const back = state.backToAuto && !manual.current();
+  $('staleBar').hidden = !(stale || back) || state.busy;
+  const gaps = [...state.off].filter((k) => !state.shown?.leftOut?.has(k)).length;
+  $('repack').textContent = back ? (stale ? 'Pack' : 'Pack again') : 'Repack';
+  $('staleText').innerHTML = back && (!stale || manual.owns(state.shown))
+    ? `<b>Back to Auto.</b> ${stale ? 'Pack to lay the parts out automatically.'
+      : gaps ? `This is the earlier packing. Pack again to close the space left by ${gaps} disabled part${gaps === 1 ? '' : 's'}.` : 'This is the earlier packing. Pack again for a fresh one.'} Your manual layout is kept.`
+    : manual.owns(state.shown)
     ? '<b>Parts changed.</b> You placed the old set by hand. Repack lays out the new set automatically; set the parts back to return to your layout.'
     : '<b>Settings changed.</b> The layout below is out of date.';
   applyStale();
@@ -440,7 +459,8 @@ function pack(then: typeof afterPack = null) {
   saveSettings();
   if (!state.packRequested) { updateRepack(); return; }
   afterPack = then;
-  const groups = groupItems(state.parts, state.choices);
+  state.backToAuto = false;
+  const groups = groupItems(state.parts, state.choices), toPack = partsToPack(), leftOut = state.off;
   const jobs = [nestSettings()];
   if (!groups.length) {
     for (const s of jobs) state.cache.set(packKey(s), { settings: s, groups: [] });
@@ -452,7 +472,7 @@ function pack(then: typeof afterPack = null) {
   packWork?.();
   worker = new Worker(new URL('./nest.worker.ts', import.meta.url), { type: 'module' });
   const id = ++jobId;
-  const n = groups.reduce((a, g) => a + g.items.length, 0);
+  const n = toPack.reduce((a, g) => a + g.items.length, 0);
   state.busy = true;
   manual.sync();
   $('staleBar').hidden = true;
@@ -463,16 +483,18 @@ function pack(then: typeof afterPack = null) {
     state.busy = false;
     packWork?.();
     packWork = null;
-    jobs.forEach((s, j) => state.cache.set(packKey(s), { settings: s, groups: groups.map((g, i) => ({ ...g, result: e.data.results[j][i] })) }));
+    jobs.forEach((s, j) => state.cache.set(packKey(s), {
+      settings: s, leftOut, groups: groups.map((g, i) => noteOff({ ...g, result: e.data.results[j][i] }, leftOut, s)),
+    }));
     afterPack?.(state.cache.get(packKey(jobs[0]))?.groups ?? []);
     afterPack = null;
     // Show the current settings if they were packed; if they changed mid-pack, show what was packed.
-    state.shown = manual.current() ?? state.cache.get(packKey(nestSettings())) ?? state.cache.get(packKey(jobs[0]))!;
+    state.shown = manual.current() ?? cached() ?? state.cache.get(packKey(jobs[0]))!;
     render();
     updateRepack();
   };
   worker.onerror = (e) => { state.busy = false; packWork?.(); packWork = null; setStatus(`Packing failed: ${e.message}`); updateRepack(); };
-  const req: NestRequest = { id, jobs: jobs.map((settings) => ({ settings, groups: groups.map((g) => g.items) })) };
+  const req: NestRequest = { id, jobs: jobs.map((settings) => ({ settings, groups: toPack.map((g) => g.items) })) };
   worker.postMessage(req);
 }
 
@@ -504,7 +526,9 @@ function setOff(key: string, off: boolean) {
   manual.remember(key, !off);
   markOff(key, off);
   settingsChanged();
-  if (!off) manual.enabled(key);
+  if (off) return;
+  // The packing on screen may have been made without this part; then it needs a new one.
+  if (!manual.current() && isOutdated()) pack(); else manual.enabled(key);
 }
 
 const manual = new ManualView({
@@ -519,11 +543,12 @@ const manual = new ManualView({
   freshGroups: () => groupItems(state.parts, state.choices),
   shown: () => (state.busy || isOutdated() ? null : state.shown),
   withPacked: (then) => {
-    const hit = state.cache.get(packKey(nestSettings()));
+    const hit = cached();
     if (hit) then(hit.groups); else pack(then);
   },
-  // Auto may never have been packed for these settings.
-  changed: () => { settingsChanged(); if (isOutdated() && !state.busy) pack(); },
+  changed: settingsChanged,
+  busy: () => state.busy,
+  leftManual: () => { state.backToAuto = true; },
   onLayoutStep: () => state.tab === 'sheets',
   openLayoutStep: () => showTab('sheets'),
 });
@@ -905,7 +930,7 @@ let suggestWorker: Worker | null = null;
 
 function suggestSize() {
   const s = state.settings;
-  const groups = groupItems(state.parts, state.choices);
+  const groups = partsToPack().filter((g) => g.items.length);
   if (!groups.length || suggesting) return;
   const [sw, sh] = s.cnc.stock.split('x').map(Number);
   let maxW = Math.max(sw, sh), maxH = Math.min(sw, sh);

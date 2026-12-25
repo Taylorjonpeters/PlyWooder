@@ -39,6 +39,9 @@ export type ManualHost = {
   changed: () => void;
   onLayoutStep: () => boolean;
   openLayoutStep: () => void;
+  busy: () => boolean;
+  /** The user went back to Auto. */
+  leftManual: () => void;
 };
 
 /** `settingsKey` is what `packed` was last worked out for; '' means it needs doing. */
@@ -173,16 +176,17 @@ export class ManualView {
     if (on === !!this.entry()) return;
     if (on) {
       const shown = this.host.shown();
-      if (!shown) return;
+      if (this.host.busy() || (!shown && !this.store.has(this.keyFor(s.mode)))) return;
       this.on[s.mode] = true;
       // Back to an earlier arrangement of these parts, or a start from the packed layout on screen.
-      if (!this.store.has(this.keyFor(s.mode))) {
+      if (shown && !this.store.has(this.keyFor(s.mode))) {
         const entry: Entry = { packed: shown, settingsKey: '', problems: [], undo: [], lastEdit: '' };
         this.store.set(this.keyFor(s.mode), entry);
       }
     } else {
       this.on[s.mode] = false;
       this.selected = null;
+      this.host.leftManual();
     }
     this.host.changed();
   }
@@ -390,7 +394,8 @@ export class ManualView {
       const on = (b.dataset.v === 'manual') === !!entry;
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', String(on));
-      b.disabled = !shown;
+      // Back to a layout placed by hand is always open, even before Auto has been packed.
+      b.disabled = !shown && !(b.dataset.v === 'manual' && !this.host.busy() && this.store.has(this.keyFor(this.host.settings().mode)));
     }
     const n = entry?.problems.filter(blocks).length ?? 0;
     const note = $('manualProblems');

@@ -140,6 +140,18 @@ export function withoutParts(groups: MaterialGroup[], off: ReadonlySet<string>, 
   });
 }
 
+/**
+ * A layout packed without the disabled parts, with those parts noted on the first sheet so they can
+ * be listed and put back. Where they are noted means nothing: they may lie on top of other parts.
+ */
+export function noteOff(g: MaterialGroup, off: ReadonlySet<string>, s: NestSettings): MaterialGroup {
+  const left = g.items.filter((it) => off.has(it.key));
+  if (!left.length || !g.result) return g;
+  const placements = left.map((it) => ({ key: it.key, partId: it.partId, xform: { rot: 0, tx: s.edgeMargin, ty: s.edgeMargin } }));
+  const [first = { placements: [], cuts: [], steps: [], usedArea: 0 }, ...rest] = g.result.sheets;
+  return { ...g, result: { ...g.result, sheets: [{ ...first, placements: [...first.placements, ...placements] }, ...rest] } };
+}
+
 export type Spot = { gi: number; si: number; placement: Placement };
 
 export function findPlacement(groups: MaterialGroup[], key: string): Spot | null {

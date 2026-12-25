@@ -4,7 +4,7 @@ import { CAM_DEFAULTS, planSheet } from '../src/cam';
 import { applyXform, bbox, type Region, type Xform } from '../src/geom';
 import { placedShapes, type MaterialGroup } from '../src/layout';
 import {
-  blocks, checkGroups, checkPart, clearSpot, deriveGroups, findPlacement, itemsOf, placePart, placedBox, restoreGroups, roomFor,
+  blocks, checkGroups, noteOff, checkPart, clearSpot, deriveGroups, findPlacement, itemsOf, placePart, placedBox, restoreGroups, roomFor,
   saveGroups, settle, slide, snapped, turned, withoutParts,
 } from '../src/manualLayout';
 import { nest, type NestItem, type NestSettings, type Placement } from '../src/nest';
@@ -156,6 +156,15 @@ const none = withoutParts(start, new Set([frame.key]), s)[0].result!.sheets;
 check(none.length === 2 && none[1].placements.length === 0, 'sheets keep their numbers when one is emptied');
 const onTop = placePart(start, plate.key, 0, at(380, 5 + 5), s);
 check(kinds(onTop) === 'overlap' && checkGroups(onTop, s, off).length === 0, "parts needn't keep clear of a disabled one");
+
+{
+  const packed: MaterialGroup = { thickness: 18, items: all, result: nest([plate, frame], s) };
+  const noted = noteOff(packed, off, s);
+  check(!!findPlacement([noted], block.key) && !findPlacement(withoutParts([noted], off, s), block.key), 'a part left out of the packing is noted, and never cut');
+  check(JSON.stringify(withoutParts([noted], off, s)[0].result!.sheets.map((q) => q.placements)) === JSON.stringify(packed.result!.sheets.map((q) => q.placements)), 'the packed parts stay where the packer put them');
+  const empty = noteOff({ thickness: 18, items: [block], result: nest([], s) }, off, s);
+  check(empty.result!.sheets.length === 1 && !withoutParts([empty], off, s)[0].result!.sheets[0].placements.length, 'with every part disabled there is still a sheet to list them by');
+}
 
 console.log('Saving');
 const saved = JSON.parse(JSON.stringify(saveGroups(moved)));
