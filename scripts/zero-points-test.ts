@@ -8,7 +8,7 @@ import { stockEdgeReach } from '../src/gcode';
 import { exportGroups, type CamSheetRef } from '../src/gcodeExport';
 import { runSections } from '../src/runSheet';
 import { planSides } from '../src/twoSided';
-import { checkFile, drillFile, pegProblem, pointProblem, pointsToDrill } from '../src/zeroPoints';
+import { checkFile, drillFile, editPoint, onTable, ownPoints, pegProblem, pointProblem, pointsToDrill } from '../src/zeroPoints';
 
 let failures = 0;
 function test(name: string, fn: () => void) {
@@ -105,6 +105,35 @@ test('the check file stops over a peg hole and never goes below safe height', ()
   const cfg = drilled({ zeroPoint: 3 }), p = activePoint(cfg)!, text = checkFile(cfg, p).text;
   same(path(text).at(-1), { x: p.x + 62.5, y: p.y - 12.5 });
   has([...text.matchAll(/^G[01].* Z(-?[\d.]+)/gm)].every((m) => Number(m[1]) === 2), 'Z moves');
+});
+test('editing one table leaves the job and the other tables alone, and survives saving', () => {
+  const cfg = { ...cfgWith({ tables: [], tableId: 1, zeroPoint: 2 }), zeroPoints: {} };
+  editPoint(cfg, 2, 3, { x: -111 });
+  editPoint(cfg, 4, 3, { y: -77 });
+  same([cfg.tableId, cfg.zeroPoint, Object.keys(cfg.zeroPoints)], [1, 2, ['2', '4']]);
+  same(tablePoints(cfg), suggestedPoints(STUDIO_TABLES[0]));
+  const back = JSON.parse(JSON.stringify(cfg)) as CamSettings, [t2, t4] = [2, 4].map((id) => tablePoints(onTable(back, id))[2]);
+  const was = (id: number) => suggestedPoints(STUDIO_TABLES.find((t) => t.id === id)!)[2];
+  same([t2, t4], [{ ...was(2), x: -111 }, { ...was(4), y: -77 }]);
+});
+test("a drilled point's position is locked until Drilled is taken off", () => {
+  const cfg = drilled(), { x, y } = ownPoints(cfg, 1)[1];
+  editPoint(cfg, 1, 2, { x: 5, y: 6 });
+  same([ownPoints(cfg, 1)[1].x, ownPoints(cfg, 1)[1].y], [x, y]);
+  editPoint(cfg, 1, 2, { drilled: false });
+  editPoint(cfg, 1, 2, { x: 5, y: NaN });
+  same([ownPoints(cfg, 1)[1].x, ownPoints(cfg, 1)[1].y], [5, y]);
+});
+test('files for a table being looked at are for that table, not the job\'s', () => {
+  const small = { ...USER, id: 2, E: 1200, W: 1200 };
+  const cfg = { ...cfgWith({ tables: [USER, small], zeroPoint: 1 }), zeroPoints: {} }, on = onTable(cfg, 2), points = ownPoints(cfg, 2);
+  same(points, suggestedPoints(small));
+  const drill = drillFile(on, points), check = checkFile(on, points[0]);
+  same([drill.name.includes('_t2_'), check.name], [true, 'zero_check_p1_t2.gcode']);
+  has(/GORDIX table 2 /.test(drill.text) && /on table 2$/m.test(check.text), 'wrong table named');
+  const holes = pegHoles(points), r = tableReach(small);
+  for (const h of holes) has(path(drill.text).some((m) => Math.hypot(m.x - h.x, m.y - h.y) < 5), `no hole at ${h.x}, ${h.y}`);
+  has(path(drill.text).every((m) => Math.abs(m.x) <= r.x && Math.abs(m.y) <= r.y), 'out of reach');
 });
 test('a bit too wide for the holes, a V bit and points that collide are refused', () => {
   has(!!pegProblem(cfgWith({ pinDiameter: 5 })) && !!pegProblem(cfgWith({ holeTool: 'icsmc090-0609' })) && !!pegProblem(cfgWith({ pinDiameter: 20 })) && !pegProblem(cfgWith()), 'bit');

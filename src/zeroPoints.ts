@@ -1,4 +1,4 @@
-import { currentTable, largestSheet, pinTool, planPinTable, tableReach, type CamSettings, type ZeroPoint } from './cam';
+import { currentTable, largestSheet, pinTool, planPinTable, tablePoints, tableReach, type CamSettings, type ZeroPoint } from './cam';
 import { PEG_MAX, alignSquareHeight, alignSquareStl, pegHoles } from './alignSquare';
 import { MACHINES, writeGcode } from './gcode';
 
@@ -14,6 +14,24 @@ const HOLE_GAP = 4;
 const LEAST_SHEET = 50;
 
 const num = (v: number) => String(Math.round(v * 100) / 100);
+
+/** The settings as they would be with another table picked, to look at that table without changing the job. */
+export const onTable = (cfg: CamSettings, tableId: number): CamSettings => ({ ...cfg, tableId });
+
+/** A table's own saved points in `cfg`. The first call saves the suggested ones, so they stop following the table's size. */
+export const ownPoints = (cfg: CamSettings, tableId: number): ZeroPoint[] => (cfg.zeroPoints[tableId] ??= tablePoints(onTable(cfg, tableId)));
+
+/** Changes one point of one table. A drilled point keeps its X and Y, because its holes are in the table. */
+export function editPoint(cfg: CamSettings, tableId: number, id: number, change: Partial<Omit<ZeroPoint, 'id'>>) {
+  const p = ownPoints(cfg, tableId).find((q) => q.id === id);
+  if (!p) return;
+  const { x, y, ...flags } = change;
+  if (!p.drilled) {
+    if (Number.isFinite(x)) p.x = x!;
+    if (Number.isFinite(y)) p.y = y!;
+  }
+  Object.assign(p, flags);
+}
 
 /** What stops a point from being drilled, in words, or ''. */
 export function pointProblem(cfg: CamSettings, p: ZeroPoint, points: ZeroPoint[]): string {
