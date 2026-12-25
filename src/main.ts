@@ -1254,7 +1254,8 @@ const stable = (v: unknown) => JSON.stringify(v, (_k, o) => (o && typeof o === '
 /** What decides what gets cut: the parts, where each one sits, and the G-code settings. */
 function jobKey(): string {
   const s = view();
-  const { library: _library, tablesFile: _tablesFile, ...camJob } = state.settings.cam;
+  // Switching a set-up file on or off doesn't change what is cut, so it isn't part of the job.
+  const { library: _library, tablesFile: _tablesFile, dryAir: _air, dryBounds: _bounds, dryPen: _pen, ...camJob } = state.settings.cam;
   return stable([
     state.fileName, isCnc() ? camJob : null, s.sheetW, s.sheetH, s.kerf, s.edgeMargin,
     state.parts.map((p) => [p.w, p.h, p.thickness]),
@@ -1273,7 +1274,7 @@ const exportView = new ExportView($('exportPane'), {
   cnc: isCnc,
   sheets: exportSheets,
   allSheets: allSheetsDxf,
-  key: () => stable([jobKey(), state.settings.units, state.settings.dxfUnits]),
+  key: () => stable([jobKey(), state.settings.units, state.settings.dxfUnits, state.settings.cam.dryAir, state.settings.cam.dryBounds, state.settings.cam.dryPen]),
   simulated: () => simulatedKey === jobKey(),
   settings: () => state.settings.cam,
   project: () => baseName(),

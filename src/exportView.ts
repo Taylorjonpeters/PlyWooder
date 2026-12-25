@@ -53,7 +53,7 @@ const isCutting = (group: string) => group === 'cut' || group === 'a' || group =
 /** A sheet's rows come in three parts, so what makes the parts stands apart from getting ready for it. */
 const SECTIONS = [
   { id: 'cut', title: 'Cutting', hint: 'These make the parts. Run them in the order of their numbers.' },
-  { id: 'setup', title: 'Set up and rehearsal', hint: 'Optional, to run before cutting. Nothing is cut.' },
+  { id: 'setup', title: 'Set up and rehearsal', hint: 'To run before cutting. Nothing is cut.' },
   { id: 'draw', title: 'Layout drawings', hint: 'For CAD, CAM or printing, not to run on the machine.' },
 ];
 const sectionOf = (group: string) => (isCutting(group) || group === 'none' ? 'cut' : group === 'place' || group === 'air' ? 'setup' : 'draw');
@@ -80,7 +80,7 @@ function describe(it: ExportItem): string {
 
 /**
  * The Export step: a table of every file the layout can be saved as, grouped by sheet, with a tick
- * on each file, group and sheet. It opens with the cutting files of the sheet that was on screen
+ * on each file, group and sheet. It opens with the G-code files of the sheet that was on screen
  * ticked, or for a saw the layout's DXF. The sheets are planned one at a time.
  */
 export class ExportView {
@@ -195,7 +195,11 @@ export class ExportView {
       const cfg = this.host.settings();
       const sides = block.sides = planSides(ref.sheet, cfg);
       block.warnings = sides.flatMap((s) => s.job.warnings.map((w) => (s.info ? `Side ${s.info.side.toUpperCase()}: ${w}` : w)));
-      const planned = exportGroups(ref, sides, cfg);
+      // The set-up files are only offered when switched on under Dry run on the G-code step.
+      const wanted = { cut: true, table: true, air: cfg.dryAir, bounds: cfg.dryBounds, pen: cfg.dryPen };
+      const planned = exportGroups(ref, sides, cfg)
+        .map((g) => ({ ...g, items: g.items.filter((it) => wanted[it.kind]) }))
+        .filter((g) => g.items.length || (g.id !== 'place' && g.id !== 'air'));
       const keys = itemKeys(planned.flatMap((g) => g.items));
       let n = 0;
       for (const g of planned) {
@@ -232,7 +236,8 @@ export class ExportView {
   private isOn(block: number, group: string, file: File): boolean {
     const chosen = this.choices.get(file.key);
     if (chosen !== undefined) return chosen;
-    if (this.host.cnc()) return isCutting(group) && (this.cutting.get(this.blocks[block].ref!.folder) ?? block === this.primary);
+    // Set-up files are only listed when switched on, so they start ticked wherever the cutting files do.
+    if (this.host.cnc()) return (isCutting(group) || sectionOf(group) === 'setup') && (this.cutting.get(this.blocks[block].ref!.folder) ?? block === this.primary);
     // For a saw, one DXF of everything.
     return file.drawing?.id === 'dxf' && (group === 'all' || this.blocks.length === 1);
   }
