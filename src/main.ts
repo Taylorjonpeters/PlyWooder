@@ -756,10 +756,19 @@ function sheetFit(c: CamSettings) {
   return { x: w / 2, y: h / 2, longY: h > w };
 }
 
+/** With Use table max selected, keeps the sheet at the most the table reaches after another table or zero point is picked. */
+function followTableMax() {
+  const { cam, cnc } = state.settings, f = sheetFit(cam);
+  if (cam.machine !== 'gordix' || !$('cncUseTable').classList.contains('on') || Math.min(f.x, f.y) <= 0) return;
+  cnc.sheetW = f.x * 2;
+  cnc.sheetH = f.y * 2;
+}
+
 /** The CNC section edits the same machine, table and bit settings as the G-code tab. */
 function bindCnc() {
   const s = state.settings;
   const changed = () => { $('cncSuggestHint').hidden = true; syncControls(); settingsChanged(); };
+  const moved = () => { followTableMax(); changed(); };
   $<HTMLSelectElement>('cncStock').addEventListener('change', (e) => { s.cnc.stock = (e.target as HTMLSelectElement).value; saveSettings(); });
   $<HTMLInputElement>('cncSuggestMargin').addEventListener('input', (e) => {
     const v = parseFloat((e.target as HTMLInputElement).value);
@@ -775,12 +784,12 @@ function bindCnc() {
     s.cam.origin = s.cam.machine === 'gordix' ? 'center' : 'corner';
     changed();
   });
-  $<HTMLSelectElement>('cncTable').addEventListener('change', (e) => { s.cam.tableId = Number((e.target as HTMLSelectElement).value); changed(); });
-  $<HTMLSelectElement>('cncZero').addEventListener('change', (e) => { s.cam.zeroPoint = Number((e.target as HTMLSelectElement).value); changed(); });
+  $<HTMLSelectElement>('cncTable').addEventListener('change', (e) => { s.cam.tableId = Number((e.target as HTMLSelectElement).value); moved(); });
+  $<HTMLSelectElement>('cncZero').addEventListener('change', (e) => { s.cam.zeroPoint = Number((e.target as HTMLSelectElement).value); moved(); });
   $('cncZeroSetup').addEventListener('click', () => openZeroPoints({
     settings: () => s.cam,
     stock: () => Math.min(...(shownGroups().length ? shownGroups().map((g) => s.cam.stockActual[stockKey(g.thickness)] || g.thickness) : [18])),
-    changed,
+    changed: moved,
     download: (f) => saveFiles([{ ...f, type: 'text/plain' }]),
   }));
   $('cncLoadTables').addEventListener('click', () => $<HTMLInputElement>('cncTableFile').click());

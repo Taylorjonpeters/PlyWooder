@@ -1,5 +1,6 @@
 import { STUDIO_TABLES, activePoint, currentTable, largestSheet, pinTool, tablePoints, tableReach, type CamSettings, type GordixTable, type ZeroPoint } from './cam';
 import { checkFile, drillFile, editPoint, onTable, ownPoints, pegProblem, pointProblem, pointSquare, pointsToDrill } from './zeroPoints';
+import { tip } from './tip';
 
 const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const num = (v: number) => String(Math.round(v * 100) / 100);
@@ -36,7 +37,7 @@ function drawing(cfg: CamSettings, points: ZeroPoint[], picked: ZeroPoint) {
 
 /**
  * The window that sets up every table's zero points and makes their files. Picking a table or a point
- * here only shows it: the job keeps its own until "Use" is pressed.
+ * here only shows it: the job keeps its own until "Use for this job" is pressed.
  */
 export function openZeroPoints(host: ZeroPointsHost) {
   if (document.getElementById('zeroPoints')) return;
@@ -52,37 +53,25 @@ export function openZeroPoints(host: ZeroPointsHost) {
   // The controls stay in place and only their contents change, so an edit that is saved by clicking
   // or tabbing to another control doesn't take that control away mid-click.
   root.innerHTML = `<div class="modalBox zeroBox" role="dialog" aria-modal="true" aria-labelledby="zeroTitle">
-    <header class="modalHead"><h2 id="zeroTitle">Set up zero points</h2><button class="ghost" type="button" data-z="close">Done</button></header>
-    <div class="supportBody">
-      <p>Drill holes for a corner square in up to five places on each table. For each job, stand the square at one of them and push the stock's square corner into it.</p>
-      <label>GORDIX table <select data-z="table"></select></label>
-      <p class="hint" data-z="job" role="status"></p>
-      <fieldset class="zeroChips"><legend>Zero point</legend><div data-z="points"></div></fieldset>
-      <div class="zeroPanes">
-        <figure class="zeroMap"><div data-z="map" aria-hidden="true"></div>
-          <figcaption class="hint">North is up. The dashed line is how far the bit reaches, and the shaded part is the biggest sheet from this point.</figcaption></figure>
-        <div class="zeroDetail" role="group" aria-labelledby="zeroPointTitle">
-          <h3 id="zeroPointTitle"></h3>
-          <div class="row2"><label>X (mm) <input type="number" step="any" data-z="x" aria-describedby="zeroPosHint"/></label><label>Y (mm) <input type="number" step="any" data-z="y" aria-describedby="zeroPosHint"/></label></div>
-          <p class="hint" id="zeroPosHint"></p>
-          <p data-z="most" role="status"></p>
-          <label class="check"><input type="checkbox" data-z="drill"/> Put in the drilling file</label>
-          <label class="check"><input type="checkbox" data-z="drilled"/> Drilled: its holes are in the table</label>
-          <button class="primary" type="button" data-z="use"></button>
-        </div>
+    <header class="modalHead"><h2 id="zeroTitle">Zero points</h2><select data-z="table" aria-label="GORDIX table"></select><button class="ghost" type="button" data-z="close">Done</button></header>
+    <div class="supportBody zeroPanes">
+      <div class="zeroMap" data-z="map" aria-hidden="true"></div>
+      <div class="zeroDetail">
+        <div class="zeroChips" data-z="points" role="radiogroup" aria-label="Zero point"></div>
+        <div class="row2"><label>X (mm)<input type="number" step="any" data-z="x"/></label><label>Y (mm)<input type="number" step="any" data-z="y"/></label></div>
+        <div class="seg" data-z="state" role="group" aria-label="Holes">
+          <button type="button" data-z="skip">Skip</button><button type="button" data-z="todo">To drill</button><button type="button" data-z="drilled">Drilled</button></div>
+        <p data-z="most" role="status"></p>
+        <button class="primary" type="button" data-z="use"></button>
+        <p class="hint" data-z="job" role="status"></p>
       </div>
-      <h3 data-z="filesTitle"></h3>
-      <p class="warnText" data-z="blocked"></p>
-      <ol class="zeroSteps">
-        <li><div><b>Print the corner square.</b> <span data-z="squareText"></span></div>
-          <button class="ghost" type="button" data-z="square">Download square (.stl)</button></li>
-        <li><div><b>Drill the table.</b> <span data-z="fileText"></span></div>
-          <button class="ghost" type="button" data-z="file">Download drilling file</button></li>
-        <li><div><b>Check after switching on.</b> <span data-z="checkText"></span></div>
-          <button class="ghost" type="button" data-z="check">Download check file</button></li>
-      </ol>
-      <p class="hint">Dowel size, hole width and depth are the ones for Alignment pins, under Two-sided on the G-code step.</p>
-    </div></div>`;
+    </div>
+    <p class="warnText zeroBlocked" data-z="blocked"></p>
+    <footer class="modalFoot zeroFiles">
+      <div><button class="ghost" type="button" data-z="square">Corner square</button><span data-z="squareTip"></span></div>
+      <div><button class="ghost" type="button" data-z="file">Drilling file</button><span data-z="fileTip"></span></div>
+      <div><button class="ghost" type="button" data-z="check">Check file</button><span data-z="checkTip"></span></div>
+    </footer></div>`;
   const el = <T extends HTMLElement = HTMLElement>(z: string) => root.querySelector<T>(`[data-z="${z}"]`)!;
   const input = (z: string) => el<HTMLInputElement>(z);
   const button = (z: string) => el<HTMLButtonElement>(z);
@@ -99,50 +88,49 @@ export function openZeroPoints(host: ZeroPointsHost) {
 
     const options = (job.tables.length ? job.tables : STUDIO_TABLES).map((t) => {
       const drilled = (job.zeroPoints[t.id] ?? []).filter((q) => q.drilled).length;
-      return `<option value="${t.id}">${t.id}: ${Math.round(t.S)} × ${Math.round(t.W)} mm · ${drilled || 'none'} drilled${t.id === jobTable ? ' · this job' : ''}</option>`;
+      return `<option value="${t.id}">Table ${t.id}: ${Math.round(t.S)} × ${Math.round(t.W)} mm${drilled ? ` · ${drilled} drilled` : ''}</option>`;
     }).join('');
     if (options !== shownOptions) el('table').innerHTML = shownOptions = options;
     el<HTMLSelectElement>('table').value = String(tableId);
-    el('job').textContent = `This job uses table ${jobTable}, ${jobPoint ? `zero point ${jobPoint.id}` : 'table centre'}. Looking at another table or point here doesn't change that.`;
+    el('job').textContent = used ? '' : `Job now: table ${jobTable}, ${jobPoint ? `point ${jobPoint.id}` : 'centre'}`;
 
     const list = el('points'), ids = points.map((q) => q.id).join();
     if (list.dataset.ids !== ids) {
       list.dataset.ids = ids;
-      list.innerHTML = points.map((q) => `<label class="zeroChip"><input type="radio" name="zeroPick" value="${q.id}"/><b>${q.id}</b><small></small></label>`).join('');
+      list.innerHTML = points.map((q) => `<label class="zeroChip"><input type="radio" name="zeroPick" value="${q.id}"/><b>${q.id}</b><i aria-hidden="true"></i></label>`).join('');
     }
     points.forEach((q, i) => {
-      const chip = list.children[i], radio = chip.querySelector('input')!, note = chip.querySelector('small')!;
+      const chip = list.children[i], radio = chip.querySelector('input')!, mark = chip.querySelector('i')!;
       const wrong = pointProblem(cfg, q, points);
       radio.checked = q.id === p.id;
-      note.textContent = `${wrong ? 'Problem' : q.drilled ? 'Drilled' : 'Not drilled'}${tableId === jobTable && jobPoint?.id === q.id ? ' · in use' : ''}`;
-      note.classList.toggle('warnText', !!wrong);
+      const inUse = tableId === jobTable && jobPoint?.id === q.id;
+      mark.textContent = wrong ? '!' : q.drilled ? '✓' : '';
+      mark.classList.toggle('warnText', !!wrong);
+      radio.setAttribute('aria-label', `Point ${q.id}, ${wrong || (q.drilled ? 'drilled' : 'not drilled')}${inUse ? ', used for this job' : ''}`);
     });
     el('map').innerHTML = drawing(cfg, points, p);
 
-    root.querySelector('#zeroPointTitle')!.textContent = `Table ${tableId}, point ${p.id}`;
     for (const k of ['x', 'y'] as const) { input(k).value = num(p[k]); input(k).disabled = p.drilled; }
-    root.querySelector('#zeroPosHint')!.textContent = p.drilled
-      ? 'Locked, because the holes are in the table. Untick Drilled only if you are giving them up.'
-      : "The square's inside corner, measured from the centre of the table.";
+    for (const [k, on] of [['skip', !p.drill && !p.drilled], ['todo', p.drill && !p.drilled], ['drilled', p.drilled]] as const) {
+      button(k).classList.toggle('on', on);
+      button(k).setAttribute('aria-pressed', String(on));
+    }
     const most = largestSheet(cfg, p);
-    el('most').innerHTML = problem ? `<b class="warnText">${esc(problem)}</b>` : `Biggest sheet: <b>${num(most.w)} × ${num(most.h)} mm</b>`;
-    input('drill').checked = p.drill && !p.drilled;
-    input('drill').disabled = p.drilled;
-    input('drilled').checked = p.drilled;
+    el('most').innerHTML = problem ? `<b class="warnText">${esc(problem)}</b>` : `Max sheet <b>${num(most.w)} × ${num(most.h)} mm</b>`;
     // Not `disabled`: that would drop the keyboard focus from the button that was just pressed.
     button('use').setAttribute('aria-disabled', String(used || !!problem));
-    button('use').textContent = used ? 'Used for this job' : `Use table ${tableId}, point ${p.id} for this job`;
+    button('use').textContent = used ? 'Used for this job' : 'Use for this job';
 
-    el('filesTitle').textContent = `Files for table ${tableId}`;
-    el('blocked').textContent = blocked;
-    el('blocked').hidden = !blocked;
-    el('squareText').textContent = `It is ${num(square.height)} mm high, for stock ${num(host.stock())} mm or thicker. It stands on two ${num(cfg.pinDiameter)} mm dowels, ${square.dowel} mm long at most. One square does for every table.`;
-    button('square').disabled = !!blocked;
     const names = (q: ZeroPoint[]) => `${q.length > 1 ? 'points' : 'point'} ${q.map((v) => v.id).join(', ')}`;
-    el('fileText').innerHTML = !todo.length ? 'No points are waiting to be drilled on this table.'
-      : `${bad.length ? `<b class="warnText">Fix ${names(bad)} first.</b> ` : ''}The file drills ${names(todo)} on table ${tableId}. Clear the table, load the ${esc(pinTool(cfg).tool.name)}, leave X0 Y0 at the centre and zero Z on the bare table. The holes are ${num(cfg.pinDepth)} mm deep. Tick Drilled on each point once it has run.`;
+    el('blocked').textContent = blocked || (bad.length ? `Fix ${names(bad)} to get the drilling file.` : '');
+    el('blocked').hidden = !blocked && !bad.length;
+    const help = (z: string, text: string) => { if (el(z).dataset.text !== text) { el(z).dataset.text = text; el(z).innerHTML = tip(text); } };
+    help('squareTip', `The .stl to print, for every table. It is ${num(square.height)} mm high, for stock ${num(host.stock())} mm or thicker, and stands on two ${num(cfg.pinDiameter)} mm dowels up to ${square.dowel} mm long. Change the dowels under Alignment pins on the G-code step.`);
+    help('fileTip', !todo.length ? 'No points on this table are set to To drill.'
+      : `Drills ${names(todo)} on table ${tableId}, ${num(cfg.pinDepth)} mm deep. Clear the table, load the ${pinTool(cfg).tool.name}, leave X0 Y0 at the centre and zero Z on the bare table. Then set the points to Drilled, which locks them.`);
+    help('checkTip', `Run it after switching the machine on. It stops the bit over a peg hole of point ${p.id}. If it isn't over the middle, don't cut from there.`);
+    button('square').disabled = !!blocked;
     button('file').disabled = !!blocked || !!bad.length || !todo.length;
-    el('checkText').textContent = `This file stops the bit over a peg hole of point ${p.id} on table ${tableId}. If it isn't over the middle, don't cut from there.`;
     button('check').disabled = !!problem;
   };
 
@@ -163,8 +151,7 @@ export function openZeroPoints(host: ZeroPointsHost) {
     if (what === 'table') tableId = Number(t.value);
     else if (t.name === 'zeroPick') pointId = Number(t.value);
     else {
-      if (what === 'drill' || what === 'drilled') editPoint(host.settings(), tableId, pointId, { [what]: t.checked });
-      else if ((what === 'x' || what === 'y') && t.value !== '') editPoint(host.settings(), tableId, pointId, { [what]: t.valueAsNumber });
+      if ((what === 'x' || what === 'y') && t.value !== '') editPoint(host.settings(), tableId, pointId, { [what]: t.valueAsNumber });
       host.changed();
     }
     draw();
@@ -185,7 +172,11 @@ export function openZeroPoints(host: ZeroPointsHost) {
     const b = (e.target as HTMLElement).closest<HTMLElement>('button[data-z]'), what = b?.dataset.z;
     if (!b || b.getAttribute('aria-disabled') === 'true') return;
     if (what === 'close') close();
-    else if (what === 'use') { Object.assign(host.settings(), { tableId, zeroPoint: pointId }); host.changed(); draw(); }
+    else if (what === 'skip' || what === 'todo' || what === 'drilled') {
+      editPoint(host.settings(), tableId, pointId, what === 'drilled' ? { drilled: true } : { drilled: false, drill: what === 'todo' });
+      host.changed();
+      draw();
+    } else if (what === 'use') { Object.assign(host.settings(), { tableId, zeroPoint: pointId }); host.changed(); draw(); }
     else if (what === 'square') { const s = pointSquare(view(), host.stock()); void host.download({ name: s.name, text: s.text() }); }
     else if (what === 'file') { const points = ownPoints(host.settings(), tableId); host.changed(); void host.download(drillFile(view(), pointsToDrill(points))); }
     else if (what === 'check') { const p = tablePoints(view()).find((q) => q.id === pointId); if (p) void host.download(checkFile(view(), p)); }
