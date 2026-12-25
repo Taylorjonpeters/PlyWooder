@@ -94,11 +94,15 @@ test('names sorted as a folder sorts them are in the order the run sheet runs th
     const names = input.picked.map((i) => i.fileName);
     same(run, [...names].sort());
     same(run, [...names].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })));
+    // The GORDIX menu may ignore case, which puts letters ahead of `_`, or skip punctuation.
+    same(run, [...names].sort((a, b) => (a.toUpperCase() < b.toUpperCase() ? -1 : 1)));
+    const bare = (s: string) => s.replace(/[^a-z0-9]/gi, '').toUpperCase();
+    same(run, [...names].sort((a, b) => (bare(a) < bare(b) ? -1 : 1)));
   }
 });
 test('a name starts with its number and what the file is, and its start alone tells it from the others', () => {
   const start: Record<string, RegExp> = {
-    cut: /^\d\d_(cut|sideA|sideB|labels[AB]?)_/, table: /^\d\d_table_/, bounds: /^\d\d[a-z]_bounds[AB]?_/, pen: /^\d\d[a-z]_penA?_/, air: /^\d\d[a-z]_air[AB]?_/,
+    cut: /^[1-9]0_(cut|sideA|sideB|labels[AB]?)_/, table: /^[1-9]0_table_/, bounds: /^\d[1-9]_bounds[AB]?_/, pen: /^\d[1-9]_penA?_/, air: /^\d[1-9]_air[AB]?_/,
   };
   for (const c of CASES) {
     const { input } = full(c);
@@ -117,9 +121,9 @@ test('the GORDIX run sheet gives a router speed for the bit once, before the fir
   same(speeds({ twoSided: false, tools: [{ ...a, rpm: 0 }] }), []);
   same([10000, 11500, 18000, 30000].map(makitaDial), [1, 2, 3, 6]);
 });
-test('the usual files count up from 01 without gaps', () => {
+test('the usual files count up in tens without gaps', () => {
   const { input } = full({ twoSided: true, pins: true }, (id) => id === 'table' || id.startsWith('cut'));
-  same(input.picked.map((i) => i.fileName.split('_')[0]), input.picked.map((_, i) => String(i + 1).padStart(2, '0')));
+  same(input.picked.map((i) => i.fileName.split('_')[0]), input.picked.map((_, i) => String((i + 1) * 10)));
 });
 test('with pins, X and Y are zeroed once, before the table is drilled', () => {
   for (const origin of ['center', 'corner'] as const) {

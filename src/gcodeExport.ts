@@ -52,7 +52,7 @@ export const sideKey = (s: SideJob) => (s.info?.side === 'b' ? 'b' : 'a');
 const sideLetter = (s: SideJob) => (s.info ? sideKey(s).toUpperCase() : '');
 /**
  * A file's name: its place in the run, what it is, the sheet, the bit, then the stock and project, as
- * in `02_sideA_s1_6mm_18mm_box.gcode`. The GORDIX's menu shows only the first 15 characters, so
+ * in `20_sideA_s1_6mm_18mm_box.gcode`. The GORDIX's menu shows only the first 15 characters, so
  * whatever tells two files apart has to fit in those.
  */
 const fileName = (ref: CamSheetRef, what: string, order: string | undefined, bit?: number) =>
@@ -68,21 +68,24 @@ export function sideRef(ref: CamSheetRef, s: SideJob): CamSheetRef {
 
 /**
  * Where each file comes in the run, by item id, so file names sort in the order they are run. The
- * table and cutting files are numbered 01, 02, 03. The optional files that go before one of them
- * carry the number before it and a letter: 01a and 01b run after 01 and before 02. The numbers don't
- * depend on what is being exported, so a file keeps its name from one export to the next.
+ * table and cutting files are numbered 10, 20, 30. The optional files that go before one of them
+ * take the numbers in between: 11 and 12 run after 10 and before 20, and 01 before 10. Digits only,
+ * because the GORDIX menu listed a `01a_` ahead of `01_`. The numbers don't depend on what is being
+ * exported, so a file keeps its name from one export to the next.
  */
 function runOrder(sides: SideJob[]): Map<string, string> {
   const order = new Map<string, string>();
   let n = 0;
-  const pad = () => String(n).padStart(2, '0');
+  // Past nine cutting files every number takes a third digit, or 100 would sort ahead of 20.
+  const width = sides.reduce((t, s) => t + s.job.files.length + (s.table ? 1 : 0), 0) > 9 ? 3 : 2;
+  const number = (after = 0) => String(n * 10 + after).padStart(width, '0');
   for (const s of sides) {
     const k = sideKey(s);
-    if (s.table) { n++; order.set('table', pad()); }
+    if (s.table) { n++; order.set('table', number()); }
     const optional = [...(k === 'a' ? ['pen-a'] : []), `bounds-${k}`,
       ...s.job.files.flatMap((f, i) => (f.kind === 'router' ? [`air-${k}-${i}`] : [])), ...(k === 'b' ? ['pen-b'] : [])];
-    optional.forEach((id, i) => order.set(id, pad() + String.fromCharCode(97 + i)));
-    s.job.files.forEach((_, i) => { n++; order.set(`cut-${k}-${i}`, pad()); });
+    optional.forEach((id, i) => order.set(id, number(i + 1)));
+    s.job.files.forEach((_, i) => { n++; order.set(`cut-${k}-${i}`, number()); });
   }
   return order;
 }
