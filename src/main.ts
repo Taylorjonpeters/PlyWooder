@@ -810,7 +810,7 @@ function syncWorkflow() {
   $('gordixEdgeHint').hidden = !gordix;
   $('cncTableBtns').hidden = !gordix;
   $<HTMLButtonElement>('cncResetTables').disabled = !c.tablesFile;
-  $('cncLoadTables').dataset.tip = c.tablesFile ? `Tables from ${c.tablesFile}` : "Exported from GORDIX Studio's table setup page";
+  $('cncLoadTables').dataset.tip = c.tablesFile ? `Tables from ${c.tablesFile}` : "From GORDIX Studio's table setup";
   $('cncTable').innerHTML = (c.tables.length ? c.tables : STUDIO_TABLES).map((t) => {
     const f = gordixFit(t);
     return `<option value="${t.id}">${t.id}: ${Math.round(t.S)} × ${Math.round(t.W)} mm · cuts ${f.x * 2} × ${f.y * 2} mm</option>`;
@@ -826,7 +826,7 @@ function syncWorkflow() {
     useArea.classList.toggle('on', on);
     useArea.setAttribute('aria-pressed', String(on));
     const size = `${fmtLen(area.x * 2, s.units, false)} × ${fmtLen(area.y * 2, s.units)}`;
-    useArea.dataset.tip = on ? `The sheet is the most table ${currentTable(c).id} reaches: ${size}` : `Fill in the most table ${currentTable(c).id} reaches: ${size}`;
+    useArea.dataset.tip = on ? `Using table ${currentTable(c).id}'s max: ${size}` : `Use table ${currentTable(c).id}'s max: ${size}`;
     useArea.setAttribute('aria-label', `Table max, ${size}`);
   }
   for (const k of ['cncW', 'cncH'] as const) {
@@ -1450,7 +1450,7 @@ function markFlip() {
   const { flip } = state.settings.cam;
   mark.style.setProperty('--at', String(at));
   mark.classList.toggle('flipY', flip === 'y');
-  mark.dataset.tip = `The stock turns over ${FLIP_NAME[flip]}. Click to play from here.`;
+  mark.dataset.tip = `Stock turns over ${FLIP_NAME[flip]}`;
   mark.setAttribute('aria-label', `Play from the flip, ${FLIP_NAME[flip]}`);
 }
 
