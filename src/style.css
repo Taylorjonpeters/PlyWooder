@@ -640,8 +640,18 @@ svg.wand .spark { fill: currentColor; stroke: none; }
 .xSheetHead button[aria-expanded="true"]::before { transform: rotate(45deg); }
 .xSheetHead small { margin-left: auto; }
 .xWarn .warn { margin: var(--sp-1) 0; }
+/* A sheet's three parts: cutting stands out, set up and drawings sit back. */
+.xSection > * { border-top: 1px solid var(--line); padding-top: var(--sp-3); }
+.xSection small { margin-left: var(--sp-2); }
+.xSectionName { font: 700 var(--fs-sm) var(--font-head); text-transform: uppercase; letter-spacing: 0.07em; }
+.xSection.x-cut > * { background: color-mix(in srgb, var(--accent) 14%, transparent); border-top: 2px solid var(--accent); }
+.xSection.x-setup > *, .xSection.x-draw > * { color: var(--muted); }
+.exportTable .xSection > th { vertical-align: middle; }
 .xGroup th { font-weight: 600; }
 .xGroup small { margin-left: var(--sp-2); }
+.xGroup th, .xFile .xName { padding-left: var(--sp-4); }
+.xFile.x-cut .xName { font-weight: 600; }
+.xFile.x-setup > td, .xFile.x-draw > td { color: var(--muted); }
 .xFile:hover { background: var(--bg); }
 .exportWarnCount { padding: 1px 8px; border: 1px solid var(--accent); border-radius: 999px; font-size: var(--fs-xs); white-space: nowrap; }
 .exportFoot { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) var(--sp-4); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); background: var(--panel); }
@@ -663,6 +673,8 @@ svg.wand .spark { fill: currentColor; stroke: none; }
   .xFile > td { padding-top: 1px; padding-bottom: 1px; }
   .xFile { padding: var(--sp-1) 0; }
   .xFile > .xTick { grid-row: 1 / span 4; }
+  .xSection small { display: block; margin-left: 0; }
+  .xGroup > th, .xFile > .xName { padding-left: var(--sp-2); }
   .xFile > [data-label]::before { content: attr(data-label) ': '; color: var(--muted); }
   .xFile > [data-empty] { display: none; }
   .xSheet > * { grid-row: 1; }

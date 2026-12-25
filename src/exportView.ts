@@ -50,6 +50,14 @@ type Block = { ref?: CamSheetRef; name: string; drawings: LayoutFile[]; sides: S
 /** The groups that make the parts, as against setting up, rehearsing and drawings. */
 const isCutting = (group: string) => group === 'cut' || group === 'a' || group === 'b';
 
+/** A sheet's rows come in three parts, so what makes the parts stands apart from getting ready for it. */
+const SECTIONS = [
+  { id: 'cut', title: 'Cutting', hint: 'These make the parts. Run them in the order of their numbers.' },
+  { id: 'setup', title: 'Set up and rehearsal', hint: 'Optional, to run before cutting. Nothing is cut.' },
+  { id: 'draw', title: 'Layout drawings', hint: 'For CAD, CAM or printing, not to run on the machine.' },
+];
+const sectionOf = (group: string) => (isCutting(group) || group === 'none' ? 'cut' : group === 'place' || group === 'air' ? 'setup' : 'draw');
+
 /** A G-code file's place in the list, by what it is rather than by its number in the run. */
 function itemKeys(items: ExportItem[]): string[] {
   const seen = new Map<string, number>();
@@ -236,9 +244,10 @@ export class ExportView {
 
   /** The files a checkbox stands for. */
   private under(el: HTMLInputElement) {
-    const { pick, group, sheetPick, bulk } = el.dataset;
+    const { pick, group, section, sheetPick, bulk } = el.dataset;
     return this.files().filter((f) => (pick !== undefined ? f.file.key === pick
       : group !== undefined ? `${f.block}/${f.group}` === group
+        : section !== undefined ? `${f.block}/${sectionOf(f.group)}` === section
         : sheetPick !== undefined ? f.block === Number(sheetPick)
           : bulk !== undefined && f.group === bulk));
   }
@@ -262,7 +271,7 @@ export class ExportView {
     this.opened.set(this.blocks[i].ref!.folder, open);
     const body = this.root.querySelector<HTMLElement>(`[data-block="${i}"]`)!;
     body.querySelector('[data-toggle]')!.setAttribute('aria-expanded', String(open));
-    for (const tr of body.querySelectorAll<HTMLElement>('.xGroup, .xFile')) tr.hidden = !open;
+    for (const tr of body.querySelectorAll<HTMLElement>('.xSection, .xGroup, .xFile')) tr.hidden = !open;
   }
 
   // ---------------------------------------------------------------------------
@@ -312,7 +321,7 @@ export class ExportView {
 
   /** How to find the focused control again after a redraw. */
   private focusSelector(el: HTMLElement) {
-    const attr = ['data-pick', 'data-group', 'data-sheet-pick', 'data-bulk', 'data-run', 'data-toggle', 'data-act'].find((a) => el.hasAttribute(a));
+    const attr = ['data-pick', 'data-group', 'data-section', 'data-sheet-pick', 'data-bulk', 'data-run', 'data-toggle', 'data-act'].find((a) => el.hasAttribute(a));
     return attr ? `[${attr}="${CSS.escape(el.getAttribute(attr)!)}"]` : '';
   }
 
@@ -320,17 +329,29 @@ export class ExportView {
     const open = this.isOpen(i);
     const hide = open ? '' : 'hidden';
     const cell = (label: string, value: string, cls = '') => `<td ${cls} data-label="${label}" ${value ? '' : 'data-empty'}>${value ? esc(value) : '—'}</td>`;
-    const file = (f: File, n: string) => `<tr class="xFile" ${hide}>
+    const file = (f: File, n: string, section: string) => `<tr class="xFile x-${section}" ${hide}>
         <td class="xTick"><input type="checkbox" id="x${n}" data-pick="${esc(f.key)}"/></td>
         <td class="xName"><label for="x${n}">${esc(f.fileName)}</label></td>
         <td>${esc(f.what)}</td>
         ${cell('Bit', f.bit)}
         ${cell('Time', f.seconds === undefined ? '' : fmtRun(f.seconds), 'class="xTime"')}
       </tr>`;
-    const groups = (b.groups ?? []).map((g, gi) => `<tr class="xGroup" ${hide}>
-        <td class="xTick"><input type="checkbox" data-group="${i}/${g.id}" aria-label="${esc(`${g.title}, ${b.name}`)}" ${g.files.length ? '' : 'disabled'}/></td>
-        <th colspan="4">${esc(g.title)}${g.hint ? `<small>${esc(g.hint)}</small>` : ''}</th>
-      </tr>${g.files.map((f, fi) => file(f, `${i}-${gi}-${fi}`)).join('')}`).join('');
+    const sections = SECTIONS.map((sec) => {
+      const groups = (b.groups ?? []).filter((g) => sectionOf(g.id) === sec.id);
+      if (!groups.length) return '';
+      const rows = groups.map((g, gi) => {
+        // A part with one plain group needs no second heading under its own.
+        const head = groups.length === 1 && !g.hint ? '' : `<tr class="xGroup" ${hide}>
+          <td class="xTick"><input type="checkbox" data-group="${i}/${g.id}" aria-label="${esc(`${g.title}, ${b.name}`)}" ${g.files.length ? '' : 'disabled'}/></td>
+          <th colspan="4">${esc(g.title)}${g.hint ? `<small>${esc(g.hint)}</small>` : ''}</th>
+        </tr>`;
+        return head + g.files.map((f, fi) => file(f, `${i}-${sec.id}-${gi}-${fi}`, sec.id)).join('');
+      }).join('');
+      return `<tr class="xSection x-${sec.id}" ${hide}>
+        <td class="xTick"><input type="checkbox" data-section="${i}/${sec.id}" aria-label="${esc(`${sec.title}, ${b.name}`)}" ${groups.some((g) => g.files.length) ? '' : 'disabled'}/></td>
+        <th colspan="4"><span class="xSectionName">${sec.title}</span><small>${sec.hint}</small></th>
+      </tr>${rows}`;
+    }).join('');
     return `<tbody data-block="${i}">
       <tr class="xSheet">
         <td class="xTick"><input type="checkbox" data-sheet-pick="${i}" aria-label="Every file of ${esc(b.name)}" ${b.groups ? '' : 'disabled'}/></td>
@@ -338,7 +359,7 @@ export class ExportView {
           ${b.warnings.length ? `<span class="exportWarnCount">${plural(b.warnings.length, 'warning')}</span>` : ''}<small data-count="${i}">${b.groups ? '' : 'Planning…'}</small></span></th>
       </tr>
       ${b.warnings.length ? `<tr class="xWarn"><td class="xTick"></td><td colspan="4"><div class="warn">${b.warnings.map(esc).join('<br>')}</div></td></tr>` : ''}
-      ${groups}
+      ${sections}
     </tbody>`;
   }
 
