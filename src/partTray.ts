@@ -14,13 +14,15 @@ const pathOf = (rs: Region[]) => rs.flatMap((r) => [r.outer, ...r.holes])
 
 export function trayHtml(off: PlacedShape[]): string {
   if (!off.length) return '';
-  return `<div class="partTray"><b>Disabled</b>${off.map((p) => {
+  // A square of pictures: two, three or four across as it fills, and past sixteen it scrolls.
+  const across = Math.max(2, Math.min(4, Math.ceil(Math.sqrt(off.length))));
+  return `<div class="partTray"><b>Disabled · ${off.length}</b><div class="trayGrid" style="--across:${across}">${off.map((p) => {
     const b = bbox(p.regions.flatMap((r) => r.outer)), pad = Math.max(b.maxX - b.minX, b.maxY - b.minY) * 0.03;
     const name = esc(p.part.name + (p.copy ? ` #${p.copy + 1}` : ''));
     return `<button type="button" class="trayPart" data-off-key="${esc(p.key)}" title="${name}: drag onto a sheet, or click to put it back" aria-label="${name}, disabled">
       <svg viewBox="${b.minX - pad} ${-b.maxY - pad} ${b.maxX - b.minX + 2 * pad} ${b.maxY - b.minY + 2 * pad}" aria-hidden="true"><path d="${pathOf(p.regions)}"/></svg>
       <span>${name}</span></button>`;
-  }).join('')}</div>`;
+  }).join('')}</div></div>`;
 }
 
 export type TrayHost = {
