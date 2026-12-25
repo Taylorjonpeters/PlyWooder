@@ -339,7 +339,7 @@ export class ManualView {
 
   private hint() {
     const [step, big, small] = this.host.units() === 'in' ? NUDGE_TEXT.in : NUDGE_TEXT.mm;
-    return `Arrow keys move the selected part ${step} (Shift ${big}, Ctrl ${small}), R rotates it, Delete or a right-click disables it. Parts stop one ${this.host.settings().mode === 'easy' ? 'blade' : 'bit'} width apart and at the edge margin, and snap to lines nearby; hold Alt to stop the snapping.`;
+    return `Arrow keys move the selected part ${step} (Shift ${big}, Ctrl ${small}), R rotates it, Delete or a right-click disables it. Hold Alt to stop snapping.`;
   }
 
   /** The worst problems first, in at most two lines, so the sheets don't jump about. */
