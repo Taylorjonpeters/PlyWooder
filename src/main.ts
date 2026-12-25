@@ -16,6 +16,7 @@ import { FLIP_NAME, pinLength, planSides } from './twoSided';
 import { initTips } from './tip';
 import { setPlayState } from './icons';
 import { exportGroups } from './gcodeExport';
+import { ExportView, type ExportSheet, type LayoutFile } from './exportView';
 import { SimTimeline, riskMarks, type TimelineFile } from './simTimeline';
 import { View3D, type Sheet3D, type SheetPlacement } from './view3d';
 import { fmtLen, toUnits, fromUnits, type Units } from './units';
@@ -34,9 +35,9 @@ type Settings = NestSettings & {
   /** DXF units follow the display units until the user picks them. */
   dxfUnitsExplicit: boolean;
   preset: string; showCuts: boolean; showThrough: boolean;
-  /** Visualize: turn the machine and the timeline red where it may tip. */
+  /** Simulate: turn the machine and the timeline red where it may tip. */
   showRisk: boolean;
-  /** Visualize: stop playing on coming to each of those stretches. Only while they are shown. */
+  /** Simulate: stop playing on coming to each of those stretches. Only while they are shown. */
   pauseOnRisk: boolean;
   /** Layout sheets: 'fit' sizes each drawing to the visible pane, 'width' fills the pane's width. */
   sheetZoom: 'fit' | 'width';
@@ -74,7 +75,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const STORE = 'plywooder.settings.v1';
 
 type Packed = { settings: NestSettings; groups: MaterialGroup[] };
-type Tab = 'sheets' | '3d' | 'gcode' | 'visualize';
+type Tab = 'sheets' | '3d' | 'gcode' | 'simulate' | 'export';
 
 /** Saved CAM settings over the defaults, with fresh copies of the nested lists. */
 function camSettings(saved?: Partial<CamSettings>): CamSettings {
@@ -204,6 +205,7 @@ async function openFile(file: File) {
 
 /** Parse a STEP or DXF and show its parts. */
 async function loadSource(src: ProjectSource) {
+  if (src.name !== source?.name) exportView.reset();
   if (src.kind === 'dxf') {
     dxfText = src.data as string;
     state.fileName = src.name;
@@ -231,7 +233,9 @@ async function applyProject(p: Project) {
   syncControls();
   renderParts();
   if (p.packRequested) { state.packRequested = true; repack(); }
-  showTab((['3d', 'sheets', 'gcode', 'visualize'] as Tab[]).includes(p.tab as Tab) ? (p.tab as Tab) : '3d');
+  // Projects saved before the Simulate step was renamed call it 'visualize'.
+  const tab = (p.tab === 'visualize' ? 'simulate' : p.tab) as Tab;
+  showTab((['3d', 'sheets', 'gcode', 'simulate', 'export'] as Tab[]).includes(tab) ? tab : '3d');
   updateRepack();
 }
 
@@ -401,6 +405,7 @@ function applyStale(stale: boolean) {
   $('sheets').classList.toggle('stale', stale);
   const actions = document.querySelectorAll<HTMLButtonElement>('#exportAll, #openGcode, #sheets .actions button');
   for (const b of actions) b.disabled = stale;
+  if (state.tab === 'export') exportView.render();
 }
 
 /** Pack the parts with the current settings and show the result. Waits for the first Pack press. */
@@ -596,11 +601,11 @@ function bindControls() {
   $('packBtn').addEventListener('click', () => { state.packRequested = true; repack(); });
   $('errorClose').addEventListener('click', clearError);
   $('openGcode').addEventListener('click', () => showTab('gcode'));
-  $('openVisualize').addEventListener('click', () => showTab('visualize'));
+  $('openSimulate').addEventListener('click', () => showTab('simulate'));
   $('toLayout').addEventListener('click', () => showTab('sheets'));
   $('exportAll').addEventListener('click', () => {
-    const all = shownGroups().flatMap((g, gi) => (g.result?.sheets ?? []).map((_, si) => dxfSheet(gi, si)));
-    download(`${baseName()}_all-sheets.dxf`, toDxf(all, s.dxfUnits), 'application/dxf');
+    const file = allSheetsDxf();
+    download(file.fileName, file.text(), file.type);
   });
 
   $('play').addEventListener('click', () => {
@@ -673,7 +678,7 @@ function syncWorkflow() {
   const cnc = isCnc();
   $('chooser').hidden = s.workflow !== null || chooserSkipped;
   for (const el of document.querySelectorAll<HTMLElement>('[data-flow]')) el.hidden = el.dataset.flow !== (cnc ? 'cnc' : 'saw');
-  // Number the tabs that are showing, so Visualize is step 3 without the G-code tab.
+  // Number the tabs that are showing, so Simulate is step 3 without the G-code tab.
   let n = 0;
   for (const b of document.querySelectorAll<HTMLButtonElement>('.tabs button[data-tab]')) if (!b.hidden) b.querySelector('.stepNo')!.textContent = String(++n);
   if (!cnc) return;
@@ -870,18 +875,20 @@ function showTab(tab: Tab) {
   state.tab = tab;
   for (const b of document.querySelectorAll<HTMLButtonElement>('.tabs button[data-tab]')) b.classList.toggle('on', b.dataset.tab === tab);
   $('sheetsPane').hidden = tab !== 'sheets';
-  $('viewPane').hidden = tab !== '3d' && tab !== 'visualize';
-  // Parts shows the model as designed; the parts-to-sheets animation belongs to Visualize.
+  $('viewPane').hidden = tab !== '3d' && tab !== 'simulate';
+  // Parts shows the model as designed; the parts-to-sheets animation belongs to Simulate.
   $('viewPane').classList.toggle('plain', tab === '3d');
   view3d.showSheets(tab !== '3d');
-  if (tab === 'visualize') { simSheet = cam.sheetIndex; updateMachining(); }
+  if (tab === 'simulate') { simSheet = cam.sheetIndex; updateMachining(); markSimulated(); }
   if (tab === '3d') { view3d.pause(); view3d.setProgress(0); setPlayState($('play'), false); }
   autoplay3d();
   $('gcodePane').hidden = tab !== 'gcode';
   $('stepParts').hidden = tab !== '3d';
   $('layoutSettings').hidden = tab !== 'sheets';
   $('camSettings').hidden = tab !== 'gcode';
-  $('simTimeline').hidden = tab !== 'visualize';
+  $('simTimeline').hidden = tab !== 'simulate';
+  $('exportPane').hidden = tab !== 'export';
+  if (tab === 'export') { cam.syncPresets(); exportView.show(cam.sheetIndex); }
   if (tab === 'gcode') cam.render();
   autoplay3d();
   scheduleAutosave();
@@ -1211,7 +1218,68 @@ const cam = new CamWorkspace({
     else updateRepack();
   },
   showLayout: () => showTab('sheets'),
+  showExport: () => showTab('export'),
   download: (files) => saveFiles(files.map((f) => ({ type: 'text/plain', ...f }))),
+});
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+
+/** One sheet's drawing as a file, DXF or SVG, named as the Layout step's buttons name it. */
+function exportSheets(): ExportSheet[] {
+  return camSheets().map((ref) => {
+    const { gi, si } = ref;
+    const stem = `${baseName()}_${ref.sheet.thickness}mm_sheet${si + 1}`;
+    const drawings: LayoutFile[] = [
+      { id: 'dxf', fileName: `${stem}.dxf`, about: `Layout drawing for CAD or CAM, in ${state.settings.dxfUnits === 'in' ? 'inches' : 'mm'}`, type: 'application/dxf',
+        text: () => toDxf([dxfSheet(gi, si)], state.settings.dxfUnits) },
+      { id: 'svg', fileName: `${stem}.svg`, about: 'Layout drawing as a picture', type: 'image/svg+xml', text: () => toSvg(dxfSheet(gi, si)) },
+    ];
+    return { ref, drawings };
+  });
+}
+
+function allSheetsDxf(): LayoutFile {
+  return {
+    id: 'dxf', fileName: `${baseName()}_all-sheets.dxf`, type: 'application/dxf',
+    about: `Every sheet's layout in one drawing, in ${state.settings.dxfUnits === 'in' ? 'inches' : 'mm'}`,
+    text: () => toDxf(shownGroups().flatMap((g, gi) => (g.result?.sheets ?? []).map((_, si) => dxfSheet(gi, si))), state.settings.dxfUnits),
+  };
+}
+
+/** Object keys in a fixed order, so the same settings always read the same. */
+const stable = (v: unknown) => JSON.stringify(v, (_k, o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).sort()) : o));
+
+/** What decides what gets cut: the parts, where each one sits, and the G-code settings. */
+function jobKey(): string {
+  const s = view();
+  const { library: _library, tablesFile: _tablesFile, ...camJob } = state.settings.cam;
+  return stable([
+    state.fileName, isCnc() ? camJob : null, s.sheetW, s.sheetH, s.kerf, s.edgeMargin,
+    state.parts.map((p) => [p.w, p.h, p.thickness]),
+    shownGroups().map((g) => [g.thickness, g.result?.sheets.map((sh) => sh.placements.map((p) => [p.key, p.xform]))]),
+  ]);
+}
+
+/** The job last seen on the Simulate step, so the Export step can say when it hasn't been looked at. */
+let simulatedKey = '';
+function markSimulated() {
+  if (state.tab === 'simulate' && shownGroups().length && !isStale()) simulatedKey = jobKey();
+}
+
+const exportView = new ExportView($('exportPane'), {
+  status: () => (!state.parts.length ? 'noFile' : !state.packRequested ? 'notPacked' : state.busy ? 'packing' : isStale() ? 'stale' : 'ready'),
+  cnc: isCnc,
+  sheets: exportSheets,
+  allSheets: allSheetsDxf,
+  key: () => stable([jobKey(), state.settings.units, state.settings.dxfUnits]),
+  simulated: () => simulatedKey === jobKey(),
+  settings: () => state.settings.cam,
+  project: () => baseName(),
+  save: (picked, extra, done) => cam.save(picked, extra, done),
+  showLayout: () => showTab('sheets'),
+  showSimulate: () => showTab('simulate'),
 });
 
 // ---------------------------------------------------------------------------
@@ -1241,7 +1309,7 @@ function playFrom(at: number | null) {
   setPlayState($('play'), true);
 }
 
-/** The files being run, down the left of the Visualize step. */
+/** The files being run, down the left of the Simulate step. */
 const timeline = new SimTimeline($('simTimeline'), { file: (side, i) => playFrom(view3d.fileAt(side, i)), flip: () => playFrom(view3d.flipAt) });
 view3d.onMachining = (state) => timeline.update(state);
 
@@ -1251,9 +1319,9 @@ const SHEET_GAP = 200;
 let simSheet = 0;
 let simKey = '';
 
-/** On the Visualize step with two-sided machining on, end the animation with the chosen sheet being cut. */
+/** On the Simulate step with two-sided machining on, end the animation with the chosen sheet being cut. */
 function updateMachining() {
-  if (state.tab !== 'visualize') return;
+  if (state.tab !== 'simulate') return;
   const c = state.settings.cam;
   const sheets = isCnc() && c.twoSided ? camSheets() : [];
   if (simSheet >= sheets.length) simSheet = 0;
@@ -1345,6 +1413,7 @@ function update3d() {
   });
   view3d.setScene(state.parts, placements, sheets);
   updateMachining();
+  markSimulated();
   has3dSheets = sheets.length > 0;
   if (state.tab === '3d') { view3d.pause(); view3d.setProgress(0); }
   autoplay3d();
@@ -1355,7 +1424,7 @@ let has3dSheets = false;
 
 /** After a file opens, play the parts-onto-sheets animation the first time the 3D tab is in view. */
 function autoplay3d() {
-  if (!state.autoplayPending || !has3dSheets || state.tab !== 'visualize') return;
+  if (!state.autoplayPending || !has3dSheets || state.tab !== 'simulate') return;
   state.autoplayPending = false;
   view3d.setProgress(0);
   setTimeout(() => { view3d.play(); setPlayState($('play'), true); }, 600);
