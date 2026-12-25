@@ -305,8 +305,10 @@ export class ExportView {
   private toggle(el: HTMLInputElement) {
     if (el.dataset.run !== undefined) this.runSheet = el.checked;
     const under = this.under(el);
-    for (const { file } of under) this.choices.set(file.key, el.checked);
     const touched = new Set(under.filter((f) => isCutting(f.group)).map((f) => f.block));
+    // The sheet's other files stay as they are: only ones that appear later follow `cutting`.
+    for (const { block, file, on } of this.files()) if (touched.has(block) && file.item) this.choices.set(file.key, on);
+    for (const { file } of under) this.choices.set(file.key, el.checked);
     for (const i of touched) this.cutting.set(this.blocks[i].ref!.folder, this.files().some((f) => f.block === i && isCutting(f.group) && f.on));
     this.saved = '';
     this.sync();
