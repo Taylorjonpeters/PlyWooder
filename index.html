@@ -235,9 +235,10 @@
         <!-- Messages that apply to every tab: out-of-date layout now, file errors later. -->
         <div class="notices" id="notices">
           <div class="notice stale" id="staleBar" role="status" hidden>
-            <span><b>Settings changed.</b> The layout below is out of date.</span>
+            <span id="staleText"><b>Settings changed.</b> The layout below is out of date.</span>
             <button class="primary" id="repack" type="button">Repack</button>
           </div>
+          <div class="notice warn" id="manualProblems" role="status" hidden></div>
           <div class="notice warn" id="errorBar" role="alert" hidden>
             <span id="errorText"></span>
             <button class="ghost" id="errorClose" type="button" aria-label="Dismiss"><svg class="ico" aria-hidden="true"><use href="#i-close" /></svg></button>
@@ -259,11 +260,17 @@
           <div class="notice info" id="skippedNote" hidden></div>
           <!-- Sheet zoom: fit each sheet to the visible pane, or fill the pane's width (fitSheets). -->
           <div class="sheetsBar" id="sheetsBar" hidden>
+            <!-- Auto shows the packed layout, Manual a copy to rearrange by hand (manualView.ts). -->
+            <div class="seg" id="layoutMode" role="group" aria-label="Layout mode">
+              <button data-v="auto" type="button">Auto</button>
+              <button data-v="manual" type="button">Manual</button>
+            </div>
             <div class="seg" id="sheetZoom" role="group" aria-label="Sheet zoom">
               <button data-v="fit" type="button">Fit to view</button>
               <button data-v="width" type="button">Full width</button>
             </div>
           </div>
+          <div class="manualBar" id="manualBar" hidden></div>
           <div id="sheets"></div>
         </div>
         <div class="pane" id="viewPane">

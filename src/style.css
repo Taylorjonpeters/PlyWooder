@@ -273,7 +273,7 @@ details.collapse > .parts { margin-top: var(--sp-2); }
 .sheetHead .meta { color: var(--muted); font-size: var(--fs-sm); }
 .sheetHead .actions { margin-left: auto; display: flex; gap: var(--sp-2); }
 .sheetCard svg { width: 100%; height: auto; display: block; }
-.sheetsBar { display: flex; justify-content: flex-end; margin: 0 0 var(--sp-2); }
+.sheetsBar { display: flex; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; margin: 0 0 var(--sp-2); }
 .sheetsBar .seg { width: 220px; }
 /* GORDIX top view beside a sheet, in its own column so it never covers parts (src/gordixBadge.ts). */
 .sheetFig { display: flex; align-items: flex-start; gap: var(--sp-2); }
@@ -310,6 +310,33 @@ details.collapse > .parts { margin-top: var(--sp-2); }
 .notice .ghost { min-height: var(--control-h-sm); width: var(--control-h-sm); padding: 0; flex: none; }
 /* A layout that no longer matches the settings: shown, but dimmed and not exportable. */
 #sheets.stale { opacity: 0.45; transition: opacity 0.15s; }
+
+/* Manual layout: the bar for the selected part stays in view while the sheets scroll. */
+.manualBar {
+  position: sticky; top: calc(-1 * var(--sp-5)); z-index: 3; display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap;
+  margin: 0 0 var(--sp-3); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-sm);
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card);
+}
+.manualBar .ghost { min-height: var(--control-h-sm); }
+.manualBar .ghost:disabled { opacity: 0.5; cursor: default; }
+.manualBar select { width: auto; min-height: var(--control-h-sm); }
+.manualBar .end { margin-left: auto; display: flex; gap: var(--sp-2); }
+.manualBar .hint { flex-basis: 100%; min-height: 2.8em; }
+/* On the Layout step the bar already says what is wrong. */
+.notices:has(+ #sheetsPane:not([hidden])) #manualProblems { display: none; }
+.manual svg .piece, .manual svg .pocket { cursor: grab; touch-action: none; }
+.manual .sheetCard { user-select: none; -webkit-user-select: none; }
+.manual svg .piece:focus { outline: none; }
+.manual svg .piece.sel { stroke: var(--accent); stroke-width: 3.5px; }
+.manual svg .piece.soft { stroke: var(--guide); stroke-width: 3px; stroke-dasharray: 6 4; }
+.manual svg .piece.bad { fill: color-mix(in srgb, var(--wood) 45%, var(--risk)); stroke: var(--risk); stroke-width: 3px; }
+.manual svg .piece.bad.sel { stroke-width: 5px; }
+.sheetCard.dragging { position: relative; z-index: 2; }
+.sheetCard.dragging svg { overflow: visible; }
+.sheetCard.dragging svg .piece { cursor: grabbing; }
+/* Cut lines and their totals belong to where the part was, so they go while it moves. */
+.sheetCard.dragging :is(.cutSeg, .plunge, .guide, .badge, .badgeTxt, .cutStats, .steps) { visibility: hidden; }
+#manualProblems .ghost { width: auto; padding: 0 var(--sp-3); }
 
 svg * { vector-effect: non-scaling-stroke; }
 svg .sheetRect { fill: var(--sheet); stroke: var(--sheet-edge); stroke-width: 1.5px; }

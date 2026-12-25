@@ -23,6 +23,7 @@ import { axesSvg } from './axesSvg';
 import { saveFiles } from './save';
 import { showWhatsNew, versionLabel, whatsNewOnUpdate } from './whatsNew';
 import { gordixBadge } from './gordixBadge';
+import { ManualView } from './manualView';
 import { bbox, offsetRegions, subtract, type Poly, type Pt } from './geom';
 import type { CutNetwork } from './cutpaths';
 import { PROJECT_EXT, autosaveSource, autosaveView, clearAutosave, decodeProject, encodeProject, readAutosave, type Project, type ProjectSource } from './project';
@@ -230,12 +231,13 @@ async function applyProject(p: Project) {
   }
   syncControls();
   renderParts();
+  if (p.manual && !manual.restore(p.manual)) showError("The parts placed by hand couldn't be read back, so this is the automatic layout.");
   if (p.packRequested) { state.packRequested = true; repack(); }
   showTab((['3d', 'sheets', 'gcode', 'visualize'] as Tab[]).includes(p.tab as Tab) ? (p.tab as Tab) : '3d');
   updateRepack();
 }
 
-const currentView = () => ({ choices: [...state.choices], packRequested: state.packRequested, tab: state.tab });
+const currentView = () => ({ choices: [...state.choices], packRequested: state.packRequested, tab: state.tab, manual: manual.save() });
 
 let autosaveTimer = 0;
 /** Save the part choices, layout step and tab shortly after they change, so a reload keeps them. */
@@ -295,6 +297,7 @@ function loadParts(parts: Part[]) {
   state.parts = parts;
   state.choices = new Map(parts.map((p) => [p.id, { include: p.isPanel, qty: 1 }]));
   state.cache.clear();
+  manual.clear();
   state.shown = null;
   $('fileName').textContent = state.fileName;
   $('fileHint').textContent = `${parts.length} ${parts.length === 1 ? 'part' : 'parts'} · click to open another`;
@@ -356,11 +359,12 @@ function nestSettings(): NestSettings {
   return { ...base, mode: 'easy', sheetW: s.sheetW, sheetH: s.sheetH, kerf: s.kerf };
 }
 
+const choicesKey = () => [...state.choices].map(([id, c]) => (c.include ? `${id}x${c.qty}` : '')).join(',');
+
 function packKey(s: NestSettings): string {
-  const choices = [...state.choices].map(([id, c]) => (c.include ? `${id}x${c.qty}` : '')).join(',');
   return JSON.stringify([
     s.mode, s.sheetW, s.sheetH, s.edgeMargin, s.kerf, s.shareCuts, s.shareCuts ? 0 : s.errorGap, s.mode === 'optimal' && s.centerLayout,
-    s.shape, s.rotation, s.mode === 'optimal' ? s.effort : '', choices,
+    s.shape, s.rotation, s.mode === 'optimal' ? s.effort : '', choicesKey(),
   ]);
 }
 
@@ -368,25 +372,35 @@ function packKey(s: NestSettings): string {
 function settingsChanged() {
   saveSettings();
   if (!state.parts.length) return;
-  const hit = state.cache.get(packKey(nestSettings()));
+  // Parts placed by hand stay where they are, checked against the new settings.
+  const hit = manual.current() ?? state.cache.get(packKey(nestSettings()));
   if (hit) { state.shown = hit; render(); }
   updateRepack();
 }
 
 /** True when the layout on screen was packed with different settings from the ones in the sidebar. */
-function isStale() {
-  return !!state.parts.length && state.packRequested && !state.cache.has(packKey(nestSettings()));
+function isOutdated(): boolean {
+  if (!state.parts.length || !state.packRequested) return false;
+  const byHand = manual.current();
+  return byHand ? state.shown !== byHand : !state.cache.has(packKey(nestSettings()));
 }
+
+/** True when the layout on screen must not be cut or exported: out of date, or parts placed by hand clash. */
+const isStale = (): boolean => isOutdated() || manual.blocked();
 
 /**
  * Keep the screen honest about an out-of-date layout: a banner with a Repack button, the sheets
  * dimmed, and every export and G-code action off until the layout is packed again.
  */
 function updateRepack() {
-  const stale = isStale();
+  const stale = isOutdated();
   $('packPrompt').hidden = !state.parts.length || state.packRequested;
   $('staleBar').hidden = !stale || state.busy;
-  applyStale(stale);
+  $('staleText').innerHTML = manual.owns(state.shown)
+    ? '<b>Parts changed.</b> You placed the old set by hand. Repack lays out the new set automatically; set the parts back to return to your layout.'
+    : '<b>Settings changed.</b> The layout below is out of date.';
+  applyStale();
+  manual.sync();
   if (state.busy) return;
   if (state.parts.length && !state.packRequested) setStatus('Ready to pack');
   else if (stale) setStatus('Layout out of date');
@@ -397,16 +411,26 @@ function updateRepack() {
   }
 }
 
-function applyStale(stale: boolean) {
-  $('sheets').classList.toggle('stale', stale);
+function applyStale() {
+  const stale = isStale();
+  $('sheets').classList.toggle('stale', isOutdated());
   const actions = document.querySelectorAll<HTMLButtonElement>('#exportAll, #openGcode, #sheets .actions button');
   for (const b of actions) b.disabled = stale;
 }
 
-/** Pack the parts with the current settings and show the result. Waits for the first Pack press. */
+/** Pack the parts and show the result. A layout placed by hand is kept, and checked again instead. */
 function repack() {
+  if (state.packRequested && manual.current()) settingsChanged(); else pack();
+}
+
+/** Runs once the pack in progress is done; a newer pack replaces it. */
+let afterPack: ((groups: MaterialGroup[]) => void) | null = null;
+
+/** Pack the parts with the current settings. Waits for the first Pack press. */
+function pack(then: typeof afterPack = null) {
   saveSettings();
   if (!state.packRequested) { updateRepack(); return; }
+  afterPack = then;
   const groups = groupItems(state.parts, state.choices);
   const jobs = [nestSettings()];
   if (!groups.length) {
@@ -421,6 +445,7 @@ function repack() {
   const id = ++jobId;
   const n = groups.reduce((a, g) => a + g.items.length, 0);
   state.busy = true;
+  manual.sync();
   $('staleBar').hidden = true;
   packWork = startWork(`Packing ${n} ${n === 1 ? 'part' : 'parts'}…`, 'stage');
   setStatus(`Packing ${n} parts…`, true);
@@ -430,8 +455,10 @@ function repack() {
     packWork?.();
     packWork = null;
     jobs.forEach((s, j) => state.cache.set(packKey(s), { settings: s, groups: groups.map((g, i) => ({ ...g, result: e.data.results[j][i] })) }));
+    afterPack?.(state.cache.get(packKey(jobs[0]))?.groups ?? []);
+    afterPack = null;
     // Show the current settings if they were packed; if they changed mid-pack, show what was packed.
-    state.shown = state.cache.get(packKey(nestSettings())) ?? state.cache.get(packKey(jobs[0]))!;
+    state.shown = manual.current() ?? state.cache.get(packKey(nestSettings())) ?? state.cache.get(packKey(jobs[0]))!;
     render();
     updateRepack();
   };
@@ -446,6 +473,24 @@ function view(): Settings {
 }
 
 const shownGroups = () => state.shown?.groups ?? [];
+
+const manual = new ManualView({
+  parts: () => state.parts,
+  units: () => state.settings.units,
+  settings: nestSettings,
+  settingsKey: () => packKey(nestSettings()),
+  choicesKey,
+  freshGroups: () => groupItems(state.parts, state.choices),
+  shown: () => (state.busy || isOutdated() ? null : state.shown),
+  withPacked: (then) => {
+    const hit = state.cache.get(packKey(nestSettings()));
+    if (hit) then(hit.groups); else pack(then);
+  },
+  // Auto may never have been packed for these settings.
+  changed: () => { settingsChanged(); if (isOutdated() && !state.busy) pack(); },
+  onLayoutStep: () => state.tab === 'sheets',
+  openLayoutStep: () => showTab('sheets'),
+});
 
 function setStatus(text: string, busy = false) {
   const el = $('status');
@@ -956,13 +1001,14 @@ function render() {
     sec.innerHTML = `<h3>${fmtLen(g.thickness, s.units)} stock<small>${r.sheets.length} sheet${r.sheets.length === 1 ? '' : 's'} · ${g.items.length} parts · ${(used * 100).toFixed(0)}% material used</small></h3>`;
     if (r.unplaced.length) {
       const names = [...new Set(r.unplaced.map((k) => state.parts[Number(k.split('#')[0])].name))];
-      sec.insertAdjacentHTML('beforeend', `<div class="warn">Too big for this sheet even on its own: ${names.map(esc).join(', ')}</div>`);
+      sec.insertAdjacentHTML('beforeend', `<div class="warn">${manual.owns(state.shown) ? 'Not on any sheet, since the automatic layout found no room. Reset to auto to try again:' : 'Too big for this sheet even on its own:'} ${names.map(esc).join(', ')}</div>`);
     }
     r.sheets.forEach((sh, si) => {
       const shapes = placedShapes(state.parts, sh.placements, s.shape);
       const plan = throughPlan(shapes);
       const card = document.createElement('div');
       card.className = 'sheetCard';
+      Object.assign(card.dataset, { gi, si });
       card.innerHTML = `
         <div class="sheetHead">
           <b>Sheet ${si + 1} of ${r.sheets.length}</b>
@@ -991,8 +1037,9 @@ function render() {
     });
     host.appendChild(sec);
   });
+  manual.decorate();
   fitSheets();
-  applyStale(isStale());
+  applyStale();
   if (state.tab === 'gcode') cam.render();
   update3d();
 }
@@ -1109,9 +1156,9 @@ function sheetSvg(shapes: PlacedShape[], cuts: ThroughCut[], net?: CutNetwork, g
   if (s.edgeMargin > 0) out.push(`<rect class="marginRect" x="${s.edgeMargin}" y="${s.edgeMargin}" width="${W - 2 * s.edgeMargin}" height="${H - 2 * s.edgeMargin}"/>`);
   for (const sh of shapes) {
     const path = sh.regions.map((r) => [r.outer, ...r.holes].map(d).join('')).join('');
-    out.push(`<path class="piece" data-part="${sh.part.id}" d="${path}"><title>${esc(sh.part.name)} — ${fmtLen(sh.part.w, s.units, false)} × ${fmtLen(sh.part.h, s.units)}</title></path>`);
+    out.push(`<path class="piece" data-part="${sh.part.id}" data-key="${sh.key}" d="${path}"><title>${esc(sh.part.name)} — ${fmtLen(sh.part.w, s.units, false)} × ${fmtLen(sh.part.h, s.units)}</title></path>`);
     for (const pk of sh.pockets) {
-      out.push(`<path class="pocket" d="${pk.regions.map((r) => [r.outer, ...r.holes].map(d).join('')).join('')}"><title>Pocket ${fmtLen(pk.depth, s.units)} deep${pk.side === 'bottom' ? ' (back face)' : ''}</title></path>`);
+      out.push(`<path class="pocket" data-key="${sh.key}" d="${pk.regions.map((r) => [r.outer, ...r.holes].map(d).join('')).join('')}"><title>Pocket ${fmtLen(pk.depth, s.units)} deep${pk.side === 'bottom' ? ' (back face)' : ''}</title></path>`);
     }
   }
   if (net) {
@@ -1141,7 +1188,7 @@ function sheetSvg(shapes: PlacedShape[], cuts: ThroughCut[], net?: CutNetwork, g
     const size = Math.max(10, Math.min(sh.label.size, (room * 0.9) / Math.max(4, name.length * 0.6), (vertical ? bw : bh) * 0.3));
     const cx = sh.label.x.toFixed(1), cy = y(sh.label.y);
     const rot = vertical ? ` transform="rotate(-90 ${cx} ${cy})"` : '';
-    out.push(`<text class="lbl" x="${cx}" y="${cy}" font-size="${size.toFixed(1)}" text-anchor="middle"${rot}>${esc(name)}<tspan class="d" x="${cx}" dy="${(size * 1.15).toFixed(1)}" font-size="${(size * 0.8).toFixed(1)}">${fmtLen(sh.part.w, s.units, false)} × ${fmtLen(sh.part.h, s.units, s.units === 'in')}</tspan></text>`);
+    out.push(`<text class="lbl" data-key="${sh.key}" x="${cx}" y="${cy}" font-size="${size.toFixed(1)}" text-anchor="middle"${rot}>${esc(name)}<tspan class="d" x="${cx}" dy="${(size * 1.15).toFixed(1)}" font-size="${(size * 0.8).toFixed(1)}">${fmtLen(sh.part.w, s.units, false)} × ${fmtLen(sh.part.h, s.units, s.units === 'in')}</tspan></text>`);
   }
   // The machine's X and Y from the sheet's lower-left corner: the sheet's X is the machine's X.
   out.push(axesSvg({ x: -pad * 0.5, y: H + pad * 0.5 }, [1, 0], [0, -1], pad));

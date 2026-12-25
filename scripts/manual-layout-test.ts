@@ -1,0 +1,137 @@
+// Manual layout checks: moving, turning, snapping, overlap, gap and edge checks, and that a moved
+// part's G-code goes where the part does. Self-contained.
+import { CAM_DEFAULTS, planSheet } from '../src/cam';
+import { applyXform, bbox, type Region, type Xform } from '../src/geom';
+import { placedShapes, type MaterialGroup } from '../src/layout';
+import {
+  blocks, checkGroups, checkPart, clearSpot, deriveGroups, findPlacement, itemsOf, placePart, placedBox, restoreGroups, saveGroups, snapped, turned,
+} from '../src/manualLayout';
+import { nest, type NestItem, type NestSettings } from '../src/nest';
+import type { Part } from '../src/parts';
+
+let failed = 0;
+const check = (ok: boolean, msg: string) => { console.log(`${ok ? '  ok  ' : '  FAIL'}  ${msg}`); if (!ok) failed++; };
+const near = (a: number, b: number, tol = 1e-6) => Math.abs(a - b) < tol;
+
+const rect = (x0: number, y0: number, x1: number, y1: number) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+const item = (id: number, regions: Region[], copy = 0): NestItem => {
+  const b = bbox(regions[0].outer);
+  return { key: `${id}#${copy}`, partId: id, regions, hull: regions[0].outer, w: b.maxX, h: b.maxY, area: b.maxX * b.maxY };
+};
+// A 300 x 200 plate, a 100 x 60 block, and a 400 x 400 frame with a 300 x 300 opening (holes run clockwise).
+const plate = item(0, [{ outer: rect(0, 0, 300, 200), holes: [] }]);
+const block = item(1, [{ outer: rect(0, 0, 100, 60), holes: [] }]);
+const frame = item(2, [{ outer: rect(0, 0, 400, 400), holes: [rect(50, 50, 350, 350).reverse()] }]);
+const all = [plate, block, frame];
+const s: NestSettings = {
+  sheetW: 1200, sheetH: 800, edgeMargin: 10, kerf: 6, errorGap: 2, shareCuts: false,
+  mode: 'optimal', shape: 'true', rotation: 'free90', effort: 'quick',
+};
+const at = (tx: number, ty: number, rot = 0): Xform => ({ rot, tx, ty });
+const group = (sheets: [NestItem, Xform][][]): MaterialGroup => ({
+  thickness: 18, items: all,
+  result: { unplaced: [], ms: 0, sheets: sheets.map((ps) => ({ placements: ps.map(([it, xform]) => ({ key: it.key, partId: it.partId, xform })), cuts: [], steps: [], usedArea: 0 })) },
+});
+const start = deriveGroups([group([[[plate, at(10, 10)], [block, at(400, 10)]], [[frame, at(10, 10)]]])], s);
+const kinds = (gs: MaterialGroup[], set = s) => checkGroups(gs, set).map((p) => p.kind).join(',');
+
+console.log('Checks');
+check(kinds(start) === '', 'a clear layout has no problems');
+const blockAt = (x: Xform, set = s) => kinds(placePart(start, block.key, 0, x, set), set);
+check(blockAt(at(318, 10)) === '', 'exactly the gap (8 mm) apart is allowed');
+check(blockAt(at(317.5, 10)) === 'tight', 'half a millimetre under the gap eats into the safety gap');
+check(blockAt(at(315.5, 10)) === 'gap', 'closer than the bit is wide is a gap problem');
+check(blockAt(at(315.5, 10), { ...s, shareCuts: true }) === 'gap', 'also with shared cuts');
+check(!blocks({ kind: 'tight', keys: [] }) && blocks({ kind: 'gap', keys: [] }), 'only the second stops the export');
+check(blockAt(at(310, 100)) === 'gap', 'exactly touching is a gap problem, not an overlap');
+check(blockAt(at(290, 10)) === 'overlap', 'overlapping parts are flagged');
+check(blockAt(at(100, 50)) === 'overlap', 'a part wholly inside another is an overlap');
+check(blockAt(at(400, 5)) === 'edge', 'past the edge margin is flagged');
+check(blockAt(at(1150, 10)) === 'off', 'off the sheet is flagged');
+check(blockAt(at(1090, 730)) === '', 'the far corner, exactly on the margin, is allowed');
+check(blockAt(at(316, 10), { ...s, shareCuts: true }) === '', 'with shared cuts the gap is one bit');
+check(blockAt(at(500, 10, Math.PI / 2), { ...s, rotation: 'grain' }) === 'grain', 'a part turned across the grain is flagged');
+const inFrame = placePart(start, block.key, 1, at(100, 100), s);
+check(kinds(inFrame) === '', "a part inside another's opening is allowed");
+check(kinds(inFrame, { ...s, shape: 'hull' }) === 'overlap', 'but not when packing by hull');
+check(kinds(placePart(start, block.key, 1, at(62, 100), s)) === 'gap', "too close to the opening's edge is flagged");
+
+console.log('Moving');
+const before = JSON.stringify(start);
+const moved = placePart(start, block.key, 0, at(500, 300), s);
+check(JSON.stringify(start) === before, 'an edit leaves the layout it started from alone');
+check(moved[0].result!.sheets[1] === start[0].result!.sheets[1], 'a sheet nothing moved on is kept as it is');
+check(JSON.stringify(moved[0].result!.sheets[0].network) !== JSON.stringify(start[0].result!.sheets[0].network), 'the cut paths are worked out again');
+const two = inFrame[0].result!.sheets;
+check(two[0].usedArea === plate.area && two[1].usedArea === frame.area + block.area, 'used area follows a part to another sheet');
+const third = placePart(start, block.key, 2, at(10, 10), s);
+check(third[0].result!.sheets.length === 3 && findPlacement(third, block.key)!.si === 2, 'one past the last sheet adds a sheet');
+check(placePart(third, block.key, 0, at(400, 10), s)[0].result!.sheets.length === 2, 'an emptied sheet is dropped');
+check(placePart(start, block.key, 7, at(0, 0), s) === start, 'a sheet that does not exist is refused');
+
+console.log('Turning');
+const mid = (it: NestItem, x: Xform) => { const b = placedBox(it, x, s); return [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, b.maxX - b.minX, b.maxY - b.minY]; };
+const t1 = turned(plate, at(10, 10), s, 1);
+const [cx, cy, w, h] = mid(plate, t1);
+check(near(cx, 160) && near(cy, 110) && near(w, 200) && near(h, 300), 'a quarter turn keeps the middle and swaps the sides');
+const corner = applyXform([{ x: 300, y: 0 }], t1)[0];
+check(near(corner.x, 260) && near(corner.y, 260), 'dir 1 turns counterclockwise');
+let x = at(10, 10);
+for (let i = 0; i < 4; i++) x = turned(plate, x, s, 1);
+check(x.rot === 0 && near(x.tx, 10) && near(x.ty, 10), 'four quarter turns come back exactly');
+x = turned(plate, turned(plate, at(10, 10), s, 1), s, -1);
+check(x.rot === 0 && near(x.tx, 10) && near(x.ty, 10), 'turning back undoes a turn');
+check(near(turned(plate, at(0, 0), { ...s, rotation: 'grain' }, 1).rot, Math.PI), 'keeping the grain turns by half turns');
+check(near(turned(plate, at(0, 0), { ...s, rotation: 'deg15' }, 1).rot, Math.PI / 12), '15 degree steps when the setting allows them');
+
+console.log('Snapping and clear spots');
+const items = itemsOf(start[0]), on0 = start[0].result!.sheets[0].placements;
+const sn = snapped(block, at(321, 13), on0, items, s, 5);
+check(near(sn.tx, 318) && near(sn.ty, 10), 'snaps to exactly one gap from a neighbour and to the margin');
+check(checkPart({ key: block.key, partId: 1, xform: sn }, on0, items, s).length === 0, 'a snapped part is clear');
+const far = snapped(block, at(700, 400), on0, items, s, 5);
+check(far.tx === 700 && far.ty === 400, 'nothing in reach leaves it alone');
+const spot = clearSpot(block, at(20, 20), on0, items, s)!;
+check(checkPart({ key: block.key, partId: 1, xform: spot }, on0, items, s).length === 0, 'finds a clear spot when the wanted one is taken');
+check(clearSpot(frame, at(10, 10), on0, items, { ...s, sheetW: 420, sheetH: 420 }) === null, 'says so when there is none');
+
+console.log('Saving');
+const saved = JSON.parse(JSON.stringify(saveGroups(moved)));
+const back = restoreGroups(saved, [{ thickness: 18, items: all }], s);
+check(!!back && JSON.stringify(saveGroups(back)) === JSON.stringify(saveGroups(moved)), 'placements survive a save');
+check(restoreGroups(saved, [{ thickness: 18, items: [plate, block] }], s) === null, 'refused when the parts differ');
+const doubled = JSON.parse(JSON.stringify(saved));
+doubled[0].sheets[0][1].key = plate.key;
+check(restoreGroups(doubled, [{ thickness: 18, items: all }], s) === null, 'refused when a part is there twice');
+saved[0].sheets[0][0].xform.tx = null;
+check(restoreGroups(saved, [{ thickness: 18, items: all }], s) === null, 'refused when a position is missing');
+
+console.log('Packed layouts');
+const many = [plate, frame, ...Array.from({ length: 12 }, (_, i) => item(1, block.regions, i))];
+const round = item(3, [{ outer: Array.from({ length: 90 }, (_, i) => ({ x: 80 + 80 * Math.cos((i * Math.PI) / 45), y: 80 + 80 * Math.sin((i * Math.PI) / 45) })), holes: [] }]);
+for (const set of [s, { ...s, shareCuts: true }, { ...s, rotation: 'deg45' as const, centerLayout: true }, { ...s, shape: 'hull' as const }, { ...s, mode: 'easy' as const }]) {
+  const g: MaterialGroup = { thickness: 18, items: [...many, round], result: nest([...many, round], set) };
+  // The packer can end up a few tenths inside the extra gap, never inside the bit's width.
+  const found = checkGroups([g], set).filter(blocks).map((p) => p.kind).join(',');
+  check(!found, `the packer's own layout passes (${set.mode}, ${set.shape}, ${set.rotation}, share ${set.shareCuts})${found && `: ${found}`}`);
+}
+
+console.log('G-code');
+const part = (it: NestItem, name: string) => ({ id: it.partId, name, w: it.w, h: it.h, thickness: 18, regions: it.regions, hull: it.hull, area: it.area, pockets: [], isPanel: true }) as unknown as Part;
+const parts = [part(plate, 'Plate'), part(block, 'Block'), part(frame, 'Frame')];
+/** The box the tool's centre covers while cutting, in sheet coordinates (corner origin). */
+const cutBox = (x: Xform) => {
+  const cfg = { ...CAM_DEFAULTS, machine: 'grbl' as const, origin: 'corner' as const };
+  const job = planSheet({ w: s.sheetW, h: s.sheetH, thickness: 18, kerf: s.kerf, edgeMargin: s.edgeMargin, title: '', shapes: placedShapes(parts, [{ key: block.key, partId: 1, xform: x }], 'true') }, cfg);
+  return bbox(job.files.flatMap((f) => f.moves).filter((m) => m.z !== undefined && m.z < 0).map((m) => ({ x: m.x!, y: m.y! })));
+};
+const p0 = at(200, 100), p1 = at(537.25, 412.5);
+const c0 = cutBox(p0), c1 = cutBox(p1);
+check(near(c1.minX - c0.minX, 337.25, 0.02) && near(c1.minY - c0.minY, 312.5, 0.02), 'moving a part moves its toolpath by the same amount');
+const b1 = placedBox(block, p1, s);
+check(near((c1.minX + c1.maxX) / 2, (b1.minX + b1.maxX) / 2, 0.05) && near((c1.minY + c1.maxY) / 2, (b1.minY + b1.maxY) / 2, 0.05), 'the toolpath is centred on the part');
+const c2 = cutBox(turned(block, p1, s, 1));
+check(near(c2.maxX - c2.minX, c1.maxY - c1.minY, 0.05) && near(c2.maxY - c2.minY, c1.maxX - c1.minX, 0.05), 'turning a part turns its toolpath');
+
+if (failed) { console.log(`${failed} failed`); process.exit(1); }
+console.log('all passed');
