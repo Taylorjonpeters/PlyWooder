@@ -271,7 +271,8 @@ details.collapse > .parts { margin-top: var(--sp-2); }
 .sheetHead { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-2); flex-wrap: wrap; }
 .sheetHead b { font-size: var(--fs-md); }
 .sheetHead .meta { color: var(--muted); font-size: var(--fs-sm); }
-.sheetHead .actions { margin-left: auto; display: flex; gap: var(--sp-2); }
+.sheetHead .clearSheet { margin-left: auto; }
+.sheetHead .actions { display: flex; gap: var(--sp-2); }
 .sheetCard svg { width: 100%; height: auto; display: block; }
 .sheetsBar { display: flex; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; margin: 0 0 var(--sp-2); }
 .sheetsBar .seg { width: 220px; }

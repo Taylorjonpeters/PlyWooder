@@ -26,8 +26,8 @@ export type ManualHost = {
   /** Disabled parts, which other parts needn't keep clear of, and a way to disable one. */
   off: () => ReadonlySet<string>;
   disable: (key: string) => void;
-  /** Only note a part as disabled or not; the caller then shows the change. */
-  markOff: (key: string, off: boolean) => void;
+  /** Only note parts as disabled or not; the caller then shows the change. */
+  markOff: (keys: string[], off: boolean) => void;
   choicesKey: () => string;
   /** The chosen parts by thickness, not laid out. */
   freshGroups: () => MaterialGroup[];
@@ -46,8 +46,8 @@ export type ManualHost = {
 
 /** `settingsKey` is what `packed` was last worked out for; '' means it needs doing. */
 type Entry = { packed: Packed; settingsKey: string; problems: Problem[]; undo: Step[]; lastEdit: string };
-/** What Undo goes back to: the layout, and whether a part was disabled if that changed too. */
-type Step = { groups: MaterialGroup[]; part?: { key: string; off: boolean } };
+/** What Undo goes back to: the layout, and whether parts were disabled if that changed too. */
+type Step = { groups: MaterialGroup[]; off?: { keys: string[]; was: boolean } };
 type Drag = {
   key: string; pointer: number; svg: SVGSVGElement; card: HTMLElement; from: { gi: number; si: number }; start: Xform;
   /** Where on the part it was picked up, from the part's own origin, mm. */
@@ -208,10 +208,10 @@ export class ManualView {
     this.host.changed();
   }
 
-  /** A part is about to be disabled or enabled: keep what Undo needs. */
-  remember(key: string, wasOff: boolean, entry = this.editable()) {
+  /** Parts are about to be disabled or enabled: keep what Undo needs. */
+  remember(keys: string[], wasOff: boolean, entry = this.editable()) {
     if (!entry) return;
-    entry.undo = [...entry.undo, { groups: entry.packed.groups, part: { key, off: wasOff } }].slice(-UNDO_LIMIT);
+    entry.undo = [...entry.undo, { groups: entry.packed.groups, off: { keys, was: wasOff } }].slice(-UNDO_LIMIT);
     entry.lastEdit = '';
   }
 
@@ -226,8 +226,8 @@ export class ManualView {
     const entry = this.store.get(id) ?? { packed: shown, settingsKey: '', problems: [], undo: [], lastEdit: '' };
     this.store.set(id, entry);
     this.on[s.mode] = true;
-    this.remember(key, true, entry);
-    this.host.markOff(key, false);
+    this.remember([key], true, entry);
+    this.host.markOff([key], false);
     this.put(entry, placePart(shown.groups, key, si, xform, s));
     this.selected = key;
     this.host.changed();
@@ -276,18 +276,33 @@ export class ManualView {
   }
 
   /**
-   * A disabled part is back: other parts may have moved onto its spot, so it goes to the nearest
-   * clear place on its sheet, or on a new one.
+   * Disabled parts are back: other parts may have moved onto their spots, so each goes to the
+   * nearest clear place on its sheet, or on a new one.
    */
-  enabled(key: string) {
-    const entry = this.editable(), at = entry && this.pick(entry, key);
-    if (!at) return;
-    const s = this.host.settings(), x = at.placement.xform, others = this.othersOn(at, at.si);
-    const here = settle(at.item, x, roomFor(at.item, x.rot, others, at.items, s), others, at.items, s);
-    this.selected = key;
-    // Part of the same step as enabling it, so not a commit of its own.
-    this.put(entry, here ? placePart(entry.packed.groups, key, at.si, here, s)
-      : placePart(entry.packed.groups, key, at.sheets.length, clearSpot(at.item, x, [], at.items, s) ?? x, s));
+  enabled(keys: string[]) {
+    const entry = this.editable();
+    if (!entry) return;
+    const s = this.host.settings(), left = new Set(keys);
+    let groups = entry.packed.groups, firstNew = -1;
+    for (const key of keys) {
+      left.delete(key);
+      const found = findPlacement(groups, key);
+      if (!found) continue;
+      const g = groups[found.gi], items = itemsOf(g), item = items.get(key)!, sheets = g.result!.sheets, x = found.placement.xform;
+      // Those still to come aren't in the way: their spots may be taken too.
+      const on = (si: number) => (sheets[si]?.placements ?? []).filter((p) => p.key !== key && !left.has(p.key) && !this.host.off().has(p.key));
+      let si = found.si, to = settle(item, x, roomFor(item, x.rot, on(si), items, s), on(si), items, s);
+      if (!to) {
+        // Parts put back together share the sheets added for them.
+        if (firstNew < 0) firstNew = sheets.length;
+        for (si = firstNew; si < sheets.length && !to; si++) to = clearSpot(item, x, on(si), items, s);
+        if (to) si--; else to = clearSpot(item, x, [], items, s) ?? x;
+      }
+      groups = placePart(groups, key, si, to, s);
+    }
+    this.selected = keys.length === 1 ? keys[0] : null;
+    // Part of the same step as enabling them, so not a commit of its own.
+    this.put(entry, groups);
     this.host.changed();
   }
 
@@ -298,7 +313,7 @@ export class ManualView {
     entry.undo = entry.undo.slice(0, -1);
     entry.lastEdit = '';
     // The settings may have changed since, so work it out again.
-    if (last.part) this.host.markOff(last.part.key, last.part.off);
+    if (last.off) this.host.markOff(last.off.keys, last.off.was);
     this.put(entry, deriveGroups(last.groups, this.host.settings()));
     this.host.changed();
   }

@@ -442,6 +442,8 @@ function updateRepack() {
 function applyStale() {
   const stale = isStale();
   $('sheets').classList.toggle('stale', isOutdated());
+  // Clearing still works while parts placed by hand clash: it is one way to fix that.
+  for (const b of document.querySelectorAll<HTMLButtonElement>('#sheets .clearSheet')) b.disabled = isOutdated() || state.busy;
   const actions = document.querySelectorAll<HTMLButtonElement>('#exportAll, #openGcode, #sheets .actions button');
   for (const b of actions) b.disabled = stale;
 }
@@ -515,20 +517,20 @@ function shownGroups(): MaterialGroup[] {
 /** Sheets with something to cut. */
 const usedSheets = (g: MaterialGroup) => g.result?.sheets.filter((sh) => sh.placements.length).length ?? 0;
 
-function markOff(key: string, off: boolean) {
+function markOff(keys: string[], off: boolean) {
   // A new set each time, so anything worked out from the old one is seen to be out of date.
   state.off = new Set(state.off);
-  if (off) state.off.add(key); else state.off.delete(key);
+  for (const key of keys) if (off) state.off.add(key); else state.off.delete(key);
 }
 
-/** Take one part off its sheet, or put it back. The other parts stay put. */
-function setOff(key: string, off: boolean) {
-  manual.remember(key, !off);
-  markOff(key, off);
+/** Take parts off their sheet, or put them back, as one step. The other parts stay put. */
+function setOff(keys: string[], off: boolean) {
+  manual.remember(keys, !off);
+  markOff(keys, off);
   settingsChanged();
   if (off) return;
-  // The packing on screen may have been made without this part; then it needs a new one.
-  if (!manual.current() && isOutdated()) pack(); else manual.enabled(key);
+  // The packing on screen may have been made without these parts; then it needs a new one.
+  if (!manual.current() && isOutdated()) pack(); else manual.enabled(keys);
 }
 
 const manual = new ManualView({
@@ -537,7 +539,7 @@ const manual = new ManualView({
   settings: nestSettings,
   settingsKey: () => `${packKey(nestSettings())} ${[...state.off]}`,
   off: () => state.off,
-  disable: (key) => setOff(key, true),
+  disable: (key) => setOff([key], true),
   markOff,
   choicesKey,
   freshGroups: () => groupItems(state.parts, state.choices),
@@ -715,7 +717,7 @@ function bindControls() {
     // The keyboard has no pointer position, so its menu opens on the part.
     const r = el.getBoundingClientRect(), atPart = !e.clientX && !e.clientY;
     openPartMenu(atPart ? r.left + r.width / 2 : e.clientX, atPart ? r.top + r.height / 2 : e.clientY,
-      off ? `Put ${name} back` : `Disable ${name}`, () => setOff(key, !off));
+      off ? `Put ${name} back` : `Disable ${name}`, () => setOff([key], !off));
   };
   $('sheets').addEventListener('contextmenu', (e) => partMenu(e, '[data-key], [data-off-key]'));
   new PartTray($('sheets'), {
@@ -1095,12 +1097,18 @@ function render() {
         <div class="sheetHead">
           <b>Sheet ${si + 1} of ${r.sheets.length}</b>
           <span class="meta">${sh.placements.length} parts${offHere.length ? ` (${offHere.length} disabled)` : ''} · ${((sh.usedArea / (s.sheetW * s.sheetH)) * 100).toFixed(0)}% used · ${fmtLen(s.sheetW, s.units, false)} × ${fmtLen(s.sheetH, s.units)}</span>
+          <button class="ghost clearSheet" type="button">${sh.placements.length ? 'Clear sheet' : 'Put back'}</button>
           <span class="actions" ${sh.placements.length ? '' : 'hidden'}><button class="ghost" data-x="dxf">DXF</button><button class="ghost" data-x="svg">SVG</button>${cncView ? '<button class="ghost" data-x="gcode">G-code</button>' : ''}</span>
         </div>
         ${cncView ? '' : throughStats(plan, shapes)}
         ${cncView && s.showCuts ? cutStats(sh.network) : ''}
         ${sheetSvg(shapes, !cncView && s.showThrough ? plan.cuts : [], cncView && s.showCuts ? sh.network : undefined, cncView && s.cam.machine === 'gordix', placedShapes(state.parts, offHere, s.shape))}
         ${!cncView && plan.cuts.length ? `<details class="steps"><summary>Through-cut order</summary><ol>${plan.cuts.map((c) => `<li>${esc(cutText(c))}</li>`).join('')}</ol></details>` : ''}`;
+      // Everything goes to the disabled list; an empty sheet gets its own parts back.
+      card.querySelector('.clearSheet')!.addEventListener('click', () => {
+        const full = sh.placements.length > 0;
+        setOff((full ? sh.placements : offHere).map((p) => p.key), full);
+      });
       card.querySelector('[data-x="dxf"]')!.addEventListener('click', () =>
         download(`${baseName()}_${g.thickness}mm_sheet${si + 1}.dxf`, toDxf([dxfSheet(gi, si)], s.dxfUnits), 'application/dxf'));
       card.querySelector('[data-x="svg"]')!.addEventListener('click', () =>
