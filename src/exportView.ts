@@ -1,6 +1,7 @@
 import type { CamSettings } from './cam';
 import { OP_NAME, exportGroups, fmtRun, type CamSheetRef, type ExportItem } from './gcodeExport';
 import { runSheetHtml, type RunSheetInput } from './runSheet';
+import { tip } from './tip';
 import { planSides, type SideJob } from './twoSided';
 
 const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -12,7 +13,14 @@ export type PickedSheet = { ref: CamSheetRef; items: ExportItem[]; folder?: stri
 export type LayoutFile = { id: 'dxf' | 'svg'; fileName: string; about: string; type: string; text: () => string };
 export type ExportSheet = { ref: CamSheetRef; drawings: LayoutFile[] };
 
+/** The files that are only listed when switched on, and what goes into them. */
+export type ExportOptions = { dryAir: boolean; dryBounds: boolean; dryPen: boolean; dxf: boolean; svg: boolean; airLift: number; penDepth: number };
+
 export type ExportHost = {
+  options: () => ExportOptions;
+  setOption: (name: keyof ExportOptions, value: boolean | number) => void;
+  /** A warning about set-up files that can't reach the stock's edge, or ''. */
+  edgeWarning: () => string;
   /** Why there is nothing to export yet, or `ready`. */
   status: () => 'noFile' | 'notPacked' | 'packing' | 'stale' | 'ready';
   cnc: () => boolean;
@@ -80,7 +88,7 @@ function describe(it: ExportItem): string {
 
 /**
  * The Export step: a table of every file the layout can be saved as, grouped by sheet, with a tick
- * on each file, group and sheet. It opens with the G-code files of the sheet that was on screen
+ * on each file, group and sheet. The sidebar switches set-up files and drawings on and off. It opens with the G-code files of the sheet that was on screen
  * ticked, or for a saw the layout's DXF. The sheets are planned one at a time.
  */
 export class ExportView {
@@ -100,7 +108,14 @@ export class ExportView {
   private generation = 0;
   private saved = '';
 
-  constructor(private root: HTMLElement, private host: ExportHost) {
+  constructor(private root: HTMLElement, private side: HTMLElement, private host: ExportHost) {
+    side.addEventListener('change', (e) => {
+      const el = e.target as HTMLInputElement;
+      const name = el.dataset.o as keyof ExportOptions | undefined;
+      if (!name) return;
+      if (el.type === 'checkbox') this.host.setOption(name, el.checked);
+      else if (Number.isFinite(parseFloat(el.value))) this.host.setOption(name, Math.max(0, parseFloat(el.value)));
+    });
     root.addEventListener('click', (e) => {
       const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act], [data-toggle]');
       if (!el) return;
@@ -134,6 +149,7 @@ export class ExportView {
 
   /** Redraw, planning again if the layout or settings have changed. */
   render() {
+    this.drawSide();
     const status = this.host.status();
     // While packing, keep the last table: it is replaced when the new layout arrives.
     if (status === 'noFile' || status === 'notPacked') return this.empty(status);
@@ -147,6 +163,33 @@ export class ExportView {
     if (!this.blocks.length) return this.empty(status === 'packing' ? 'packing' : 'noSheets');
     this.draw();
     if (replan) void this.planRest(this.generation);
+  }
+
+  /** The sidebar: switches for the files beyond the cutting files. */
+  private drawSide() {
+    const o = this.host.options();
+    const cfg = this.host.settings();
+    const focused = this.side.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.o : undefined;
+    const check = (name: keyof ExportOptions, label: string, help: string, art?: string) =>
+      `<label class="check"><input type="checkbox" data-o="${name}" ${o[name] ? 'checked' : ''}/> ${label} ${tip(help, art)}</label>`;
+    const num = (name: keyof ExportOptions, label: string, min: number, help?: string) =>
+      `<label><span>${label}${help ? ` ${tip(help)}` : ''}</span><input type="number" data-o="${name}" value="${o[name]}" min="${min}" step="any"/></label>`;
+    const gordix = cfg.machine === 'gordix';
+    const setUp = !this.host.cnc() ? '' : `<section>
+        <h2>Set up and rehearsal</h2>
+        ${this.host.edgeWarning()}
+        ${check('dryAir', 'Air cut', `The cutting files ${gordix ? 'with the bit kept at the safe height' : 'raised'}, so the whole job runs in the air and nothing touches the material. Laser label files are left out.`, 'air')}
+        ${o.dryAir && !gordix ? num('airLift', 'Air cut height (mm)', 1) : ''}
+        ${check('dryBounds', 'Bounds', `A file that moves the bit to the ${cfg.twoSided ? "stock's datum corner, for each side," : "stock sheet's lower-left corner"} at safe height and stops there, with nothing switched on, so you can line the stock's corner up under it.`, 'bounds')}
+        ${check('dryPen', 'Stock edge with pen', `A pen plotter file that draws ${cfg.twoSided ? "the stock sheet's whole outline. Draw it once under the stock before side A; the same lines check the stock after the flip." : "the stock sheet's left edge, with 10 cm of its top and bottom edges, so you can place the stock against it."} Edges past the GORDIX's reach are left out. Put a pen in the machine and zero Z with its tip touching the surface. Nothing is cut.`, 'penBounds')}
+        ${o.dryPen ? num('penDepth', 'Pen depth below Z0 (mm)', 0, 'How far the pen file pushes the pen below Z0 so it presses on the material. Raise it if the line is faint or missing; a spring-loaded pen holder takes up the extra.') : ''}
+      </section>`;
+    this.side.innerHTML = `${setUp}<section>
+        <h2>Layout drawings</h2>
+        ${check('dxf', 'DXF', 'The layout for CAD or CAM, one file per sheet and one of every sheet together.')}
+        ${check('svg', 'SVG', 'A picture of each sheet, for printing or viewing.')}
+      </section>`;
+    if (focused) this.side.querySelector<HTMLElement>(`[data-o="${focused}"]`)?.focus({ preventScroll: true });
   }
 
   private empty(why: 'noFile' | 'notPacked' | 'packing' | 'noSheets') {
@@ -174,7 +217,7 @@ export class ExportView {
     if (!this.blocks.length) return;
     if (this.host.cnc()) this.planBlock(this.primary);
     else this.blocks.forEach((_, i) => this.planBlock(i));
-    if (this.blocks.length > 1) {
+    if (this.blocks.length > 1 && this.host.options().dxf) {
       const all = this.host.allSheets();
       this.blocks.push({
         name: 'All sheets', drawings: [], sides: [], warnings: [],
@@ -195,7 +238,7 @@ export class ExportView {
       const cfg = this.host.settings();
       const sides = block.sides = planSides(ref.sheet, cfg);
       block.warnings = sides.flatMap((s) => s.job.warnings.map((w) => (s.info ? `Side ${s.info.side.toUpperCase()}: ${w}` : w)));
-      // The set-up files are only offered when switched on under Dry run on the G-code step.
+      // The set-up files are only offered when switched on in the sidebar.
       const wanted = { cut: true, table: true, air: cfg.dryAir, bounds: cfg.dryBounds, pen: cfg.dryPen };
       const planned = exportGroups(ref, sides, cfg)
         .map((g) => ({ ...g, items: g.items.filter((it) => wanted[it.kind]) }))
@@ -213,7 +256,9 @@ export class ExportView {
       }
       if (!planned.length) groups.push({ id: 'none', title: 'G-code', hint: 'Nothing to cut on this sheet.', files: [] });
     }
-    groups.push({ id: 'draw', title: 'Layout drawings', hint: '', files: block.drawings.map((d) => this.drawing(ref.folder, d)) });
+    const options = this.host.options();
+    const drawings = block.drawings.filter((d) => options[d.id]);
+    if (drawings.length) groups.push({ id: 'draw', title: 'Layout drawings', hint: '', files: drawings.map((d) => this.drawing(ref.folder, d)) });
     block.groups = groups;
   }
 
@@ -237,9 +282,9 @@ export class ExportView {
     const chosen = this.choices.get(file.key);
     if (chosen !== undefined) return chosen;
     // Set-up files are only listed when switched on, so they start ticked wherever the cutting files do.
-    if (this.host.cnc()) return (isCutting(group) || sectionOf(group) === 'setup') && (this.cutting.get(this.blocks[block].ref!.folder) ?? block === this.primary);
-    // For a saw, one DXF of everything.
-    return file.drawing?.id === 'dxf' && (group === 'all' || this.blocks.length === 1);
+    if (file.item) return (this.cutting.get(this.blocks[block].ref!.folder) ?? block === this.primary);
+    // Switched-on drawings start ticked; for DXF, the one of everything rather than each sheet's.
+    return file.drawing?.id === 'svg' || (file.drawing?.id === 'dxf' && (group === 'all' || this.blocks.length === 1));
   }
 
   /** Every file, with the block and group it is in. */
@@ -298,15 +343,16 @@ export class ExportView {
           <button type="button" class="primary" data-act="simulate">Open Simulate</button></div>`;
 
     const titles = new Map(this.blocks.flatMap((b) => (b.ref ? b.groups ?? [] : []).filter((g) => g.files.length).map((g) => [g.id, g.title] as const)));
-    const bulk = sheets < 2 ? '' : `<div class="exportBulk" role="group" aria-label="Every sheet">${planned
+    const none = planned && !this.files().length;
+    const bulk = sheets < 2 || none ? '' : `<div class="exportBulk" role="group" aria-label="Every sheet">${planned
       ? `<b>On all ${sheets} sheets</b>${[...titles].map(([id, title]) => `<label><input type="checkbox" data-bulk="${id}"/> ${esc(title)}</label>`).join('')}`
       : '<small class="hint">Planning the other sheets…</small>'}</div>`;
 
     this.root.innerHTML = `<div class="exportScroll">${notice}${bulk}
-        <table class="exportTable ${status === 'ready' ? '' : 'stale'}">
+        ${none ? '<div class="empty"><h2>No files switched on</h2><p>Turn on DXF or SVG in the sidebar.</p></div>' : `<table class="exportTable ${status === 'ready' ? '' : 'stale'}">
           <thead><tr><th class="xTick" aria-label="Export"></th><th>File</th><th>What it does</th><th>Bit</th><th>Time</th></tr></thead>
           ${this.blocks.map((b, i) => this.blockHtml(b, i)).join('')}
-        </table>
+        </table>`}
       </div>
       <footer class="exportFoot">
         ${cnc ? `<label class="exportRun"><input type="checkbox" data-run/>
@@ -378,7 +424,7 @@ export class ExportView {
     }
     const files = this.files();
     this.blocks.forEach((b, i) => {
-      if (!b.groups) return;
+      if (!b.groups || !this.root.querySelector(`[data-count="${i}"]`)) return;
       const all = files.filter((f) => f.block === i);
       this.root.querySelector(`[data-count="${i}"]`)!.textContent = `${all.filter((f) => f.on).length} of ${plural(all.length, 'file')}`;
     });

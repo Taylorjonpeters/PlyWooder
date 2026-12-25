@@ -16,7 +16,7 @@ import { FLIP_NAME, pinLength, planSides } from './twoSided';
 import { initTips } from './tip';
 import { setPlayState } from './icons';
 import { exportGroups } from './gcodeExport';
-import { ExportView, type ExportSheet, type LayoutFile } from './exportView';
+import { ExportView, type ExportOptions, type ExportSheet, type LayoutFile } from './exportView';
 import { SimTimeline, riskMarks, type TimelineFile } from './simTimeline';
 import { View3D, type Sheet3D, type SheetPlacement } from './view3d';
 import { fmtLen, toUnits, fromUnits, type Units } from './units';
@@ -35,6 +35,8 @@ type Settings = NestSettings & {
   /** DXF units follow the display units until the user picks them. */
   dxfUnitsExplicit: boolean;
   preset: string; showCuts: boolean; showThrough: boolean;
+  /** Export: whether the layout's DXF and SVG are listed. A saw works from the DXF, so each way of cutting keeps its own. */
+  exportDxf: Record<Workflow, boolean>; exportSvg: boolean;
   /** Simulate: turn the machine and the timeline red where it may tip. */
   showRisk: boolean;
   /** Simulate: stop playing on coming to each of those stretches. Only while they are shown. */
@@ -65,7 +67,7 @@ const DEFAULTS: Settings = {
   sheetW: 2438.4, sheetH: 1219.2, preset: '2438.4x1219.2',
   edgeMargin: 12.7, kerf: 6.35, errorGap: 3.2, shareCuts: true, centerLayout: false,
   mode: 'easy', shape: 'true', rotation: 'free90', effort: 'normal',
-  units: 'mm', dxfUnits: 'mm', dxfUnitsExplicit: false, showCuts: false, showThrough: true, showRisk: true, pauseOnRisk: false, sheetZoom: 'fit', importThickness: 18, importUnits: 'auto',
+  units: 'mm', dxfUnits: 'mm', dxfUnitsExplicit: false, showCuts: false, showThrough: true, exportDxf: { saw: true, cnc: false }, exportSvg: false, showRisk: true, pauseOnRisk: false, sheetZoom: 'fit', importThickness: 18, importUnits: 'auto',
   workflow: null,
   cnc: { sheet: 'table', sheetW: 2438.4, sheetH: 1219.2, stock: '2438.4x1219.2' }, // 'table': filled from the work area on load
   cam: CAM_DEFAULTS,
@@ -98,7 +100,8 @@ const loadSettings = (): Settings => {
 /** Saved settings (from this browser or a project file) over the defaults, upgraded from older shapes. */
 function mergeSettings(saved: any): Settings {
   try {
-    const merged = { ...DEFAULTS, ...saved, cnc: { ...DEFAULTS.cnc, ...saved.cnc }, cam: camSettings(saved.cam) };
+    const merged = { ...DEFAULTS, ...saved, cnc: { ...DEFAULTS.cnc, ...saved.cnc }, cam: camSettings(saved.cam),
+      exportDxf: { ...DEFAULTS.exportDxf, ...saved.exportDxf } };
     // Settings saved before DXF units followed the display units: a differing choice was deliberate.
     if (saved.dxfUnitsExplicit === undefined && saved.dxfUnits && saved.dxfUnits !== saved.units) merged.dxfUnitsExplicit = true;
     // The sheet used to be "the table's work area" or a custom size; now it is always the size fields.
@@ -886,6 +889,7 @@ function showTab(tab: Tab) {
   $('stepParts').hidden = tab !== '3d';
   $('layoutSettings').hidden = tab !== 'sheets';
   $('camSettings').hidden = tab !== 'gcode';
+  $('exportSettings').hidden = tab !== 'export';
   $('simTimeline').hidden = tab !== 'simulate';
   $('exportPane').hidden = tab !== 'export';
   if (tab === 'export') { cam.syncPresets(); exportView.show(cam.sheetIndex); }
@@ -1255,7 +1259,7 @@ const stable = (v: unknown) => JSON.stringify(v, (_k, o) => (o && typeof o === '
 function jobKey(): string {
   const s = view();
   // Switching a set-up file on or off doesn't change what is cut, so it isn't part of the job.
-  const { library: _library, tablesFile: _tablesFile, dryAir: _air, dryBounds: _bounds, dryPen: _pen, ...camJob } = state.settings.cam;
+  const { library: _library, tablesFile: _tablesFile, dryAir: _air, dryBounds: _bounds, dryPen: _pen, airLift: _lift, penDepth: _depth, ...camJob } = state.settings.cam;
   return stable([
     state.fileName, isCnc() ? camJob : null, s.sheetW, s.sheetH, s.kerf, s.edgeMargin,
     state.parts.map((p) => [p.w, p.h, p.thickness]),
@@ -1269,12 +1273,29 @@ function markSimulated() {
   if (state.tab === 'simulate' && shownGroups().length && !isStale()) simulatedKey = jobKey();
 }
 
-const exportView = new ExportView($('exportPane'), {
+/** Which files the Export step lists, beyond the cutting files. */
+function exportOptions(): ExportOptions {
+  const s = state.settings;
+  const { dryAir, dryBounds, dryPen, airLift, penDepth } = s.cam;
+  return { dryAir, dryBounds, dryPen, airLift, penDepth, dxf: s.exportDxf[isCnc() ? 'cnc' : 'saw'], svg: s.exportSvg };
+}
+
+const exportView = new ExportView($('exportPane'), $('exportSettings'), {
+  options: exportOptions,
+  setOption: (name, value) => {
+    const s = state.settings;
+    if (name === 'dxf') s.exportDxf = { ...s.exportDxf, [isCnc() ? 'cnc' : 'saw']: value as boolean };
+    else if (name === 'svg') s.exportSvg = value as boolean;
+    else (s.cam as Record<string, unknown>)[name] = value;
+    saveSettings();
+    exportView.render();
+  },
+  edgeWarning: () => (isCnc() ? cam.edgeReachWarning(state.settings.cam) : ''),
   status: () => (!state.parts.length ? 'noFile' : !state.packRequested ? 'notPacked' : state.busy ? 'packing' : isStale() ? 'stale' : 'ready'),
   cnc: isCnc,
   sheets: exportSheets,
   allSheets: allSheetsDxf,
-  key: () => stable([jobKey(), state.settings.units, state.settings.dxfUnits, state.settings.cam.dryAir, state.settings.cam.dryBounds, state.settings.cam.dryPen]),
+  key: () => stable([jobKey(), state.settings.units, state.settings.dxfUnits, exportOptions()]),
   simulated: () => simulatedKey === jobKey(),
   settings: () => state.settings.cam,
   project: () => baseName(),
