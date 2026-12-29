@@ -1,14 +1,14 @@
 import {
-  gordixFit, currentTable, stockKey, DEFAULT_TOOLS, MACHINE_LABELS,
+  activePoint, gordixFit, currentTable, stockKey, DEFAULT_TOOLS, MACHINE_LABELS,
   type CamJob, type CamSettings, type Corner, type Move, type Tool,
 } from './cam';
 import { stockEdgeReach, estimateSeconds, cutLength, originPoint, MACHINES } from './gcode';
-import { CORNERS, CORNER_NAME, FLIP_NAME, cornerPoint, flipCorner, pinLength, planSides, zeroCorner, type SideJob } from './twoSided';
+import { CORNERS, CORNER_NAME, FLIP_NAME, cornerPoint, datumOf, flipCorner, pinLength, planSides, zeroCorner, type SideJob } from './twoSided';
 import { alignSquareHeight, alignSquareStl } from './alignSquare';
 import { tip } from './tip';
 import { BitLibraryModal } from './bitLibraryView';
-import { ExportModal, type PickedSheet } from './exportView';
-import { OP_NAME, boundsItem, exportGroups, fmtRun, penItem, sideKey, sideRef, supportShortfall, type CamSheetRef, type ExportItem } from './gcodeExport';
+import type { PickedSheet } from './exportView';
+import { OP_NAME, fmtRun, penItem, sideRef, supportShortfall, type CamSheetRef } from './gcodeExport';
 import { icon, setPlayState } from './icons';
 import { fmtLen, type Units } from './units';
 import { axesSvg } from './axesSvg';
@@ -32,6 +32,8 @@ export type CamHost = {
   /** The layout's sheet already is the selected table's work area. */
   /** Go back to step 2, where the machine, table and sheet are set. */
   showLayout: () => void;
+  /** Go to step 5, where every file is chosen and saved. */
+  showExport: () => void;
   /**
    * Save files: several go into one folder the user picks, where the browser allows it. False when
    * the user cancelled.
@@ -79,13 +81,6 @@ export class CamWorkspace {
     jobChanged: () => { this.host.save(); this.renderSettings(); this.schedulePlan(); },
   });
 
-  private exporter = new ExportModal({
-    sheets: () => this.host.sheets(),
-    settings: () => this.host.settings(),
-    project: () => this.host.project(),
-    save: (picked, extra, done) => this.save(picked, extra, done),
-  });
-
   constructor(private host: CamHost) {
     const strip = this.$('camSheet');
     strip.addEventListener('click', (e) => {
@@ -100,7 +95,7 @@ export class CamWorkspace {
       e.preventDefault();
       this.pick(Math.max(0, Math.min(n - 1, to)), true);
     });
-    this.$('camExport').addEventListener('click', () => { if (!this.host.stale()) this.exporter.open(this.index); });
+    this.$('camExport').addEventListener('click', () => { if (!this.host.stale()) this.host.showExport(); });
     this.$('camSide').addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-side]');
       if (b) { this.pause(); this.sideIndex = Number(b.dataset.side); this.showSide(); }
@@ -239,7 +234,7 @@ export class CamWorkspace {
     const stock = this.$('camStock');
     stock.hidden = false;
     stock.innerHTML = `Stock <b>${this.len(ref.sheet.w, false)} × ${this.len(ref.sheet.h, false)} × ${this.len(job.stock)}</b>`;
-    stock.dataset.tip = `The piece to put on the machine for this sheet: X length × Y width × thickness. The thickness is your measured one if you set it under Fit.`;
+    stock.dataset.tip = 'Stock size: X × Y × thickness';
     const warn = this.$('camWarn');
     warn.hidden = !job.warnings.length;
     warn.innerHTML = job.warnings.map(esc).join('<br>');
@@ -248,39 +243,24 @@ export class CamWorkspace {
     const first = table ? `<div class="camFile">
         <span class="n">T</span>
         <div><b>Table: pin holes</b><small class="ops"><span><i class="op pin"></i>${esc(table.file.tool!.name)} · ${num(table.file.tool!.diameter)} mm</span></small><small>Run first, on the bare table</small></div>
-        <button class="ghost" data-table-dl ${this.host.stale() ? 'disabled' : ''}>Download</button>
       </div>` : '';
     host.innerHTML = first + job.files.map((f, i) => {
       const what = f.kind === 'laser' ? 'Laser module' : `${esc(f.tool!.name)} · ${num(f.tool!.diameter)} mm`;
       return `<div class="camFile">
         <span class="n">${i + 1}</span>
         <div><b>${what}</b><small class="ops">${f.ops.map((o) => `<span><i class="op ${o}"></i>${OP_NAME[o]}</span>`).join('')}</small><small>${fmtRun(times[i])} · ${this.host.units() === 'in' ? `${(cutLength(f.moves) / 304.8).toFixed(0)} ft` : `${(cutLength(f.moves) / 1000).toFixed(1)} m`} of cutting</small></div>
-        <button class="ghost" data-dl="${i}">Download</button>
       </div>`;
     }).join('');
-    const stale = this.host.stale();
-    host.querySelector('[data-table-dl]')?.addEventListener('click', () => this.saveItems((it) => it.id === 'table'));
-    for (const b of host.querySelectorAll<HTMLButtonElement>('[data-dl]')) {
-      b.disabled = stale;
-      const id = `cut-${sideKey(this.sides[this.sideIndex])}-${b.dataset.dl}`;
-      b.addEventListener('click', () => this.saveItems((it) => it.id === id));
-    }
-    (this.$('camExport') as HTMLButtonElement).disabled = !this.sides.some((s) => s.job.files.length) || stale;
-    const bounds = document.getElementById('camBounds') as HTMLButtonElement | null;
-    if (bounds) bounds.disabled = this.boundsBlocked();
-    const air = document.getElementById('camAirDl') as HTMLButtonElement | null;
-    if (air) air.disabled = this.boundsBlocked();
-    const pen = document.getElementById('camPenBounds') as HTMLButtonElement | null;
-    if (pen) pen.disabled = this.boundsBlocked();
+    (this.$('camExport') as HTMLButtonElement).disabled = !this.sides.some((s) => s.job.files.length) || this.host.stale();
     const outline = document.getElementById('camPenOutline') as HTMLButtonElement | null;
     if (outline) outline.disabled = this.boundsBlocked();
   }
 
   /**
-   * A warning over the dry run buttons when the stock's edge is at or past what the GORDIX reaches,
+   * A warning over the set-up file switches (on the Export step) when the stock's edge is at or past what the GORDIX reaches,
    * so the bounds and pen files can't drive to it. Empty when they can, or when it can't be told.
    */
-  private edgeReachWarning(c: CamSettings) {
+  edgeReachWarning(c: CamSettings) {
     const sheets = this.host.sheets();
     const sheet = (sheets[this.index] ?? sheets[0])?.sheet;
     const r = sheet && stockEdgeReach(c, sheet.w, sheet.h);
@@ -290,31 +270,23 @@ export class CamWorkspace {
       + (r.edges.length ? 'The pen draws only the edges in reach.' : "The pen can't reach any edge.") + '</div>';
   }
 
-  /** The dry run files need a planned, up-to-date job with something to cut on either side. */
+  /** The pen file needs a planned, up-to-date job with something to cut on either side. */
   private boundsBlocked() {
     return !this.sides.some((s) => s.job.files.length) || this.host.stale();
   }
 
-  /** Save the files of the sheet on screen that `want` picks. */
-  private saveItems(want: (it: ExportItem) => boolean) {
-    const ref = this.host.sheets()[this.index];
-    if (!ref || this.host.stale()) return;
-    const items = exportGroups(ref, this.sides, this.host.settings()).flatMap((g) => g.items).filter(want);
-    this.save([{ ref, items }]);
-  }
-
-  /** Bounds or pen file for the side on screen. */
-  private downloadEdge(make: typeof boundsItem) {
+  /** The pen file for the side on screen, from the check for square stock. */
+  private downloadPen() {
     const ref = this.host.sheets()[this.index];
     if (!ref || this.boundsBlocked()) return;
-    const item = make(ref, this.sides, this.sides[this.sideIndex], this.host.settings());
+    const item = penItem(ref, this.sides, this.sides[this.sideIndex], this.host.settings());
     if (item) this.save([{ ref, items: [item] }]);
   }
 
   /** Save files, first warning about any that run off the stock. `done` is not called on a cancel. */
-  private save(picked: PickedSheet[], extra: CamDownload[] = [], done?: () => void) {
+  save(picked: PickedSheet[], extra: CamDownload[] = [], done?: () => void) {
     const files = picked.flatMap((p) => p.items.map((it) => ({ it, folder: p.folder })));
-    if (!files.length) return;
+    if (!files.length && !extra.length) return; // layout drawings alone come as `extra`
     this.checkSupport(picked, () => {
       void this.host.download([...extra, ...files.map(({ it, folder }) => ({ name: it.fileName, text: it.text(), folder }))]).then((saved) => { if (saved) done?.(); });
     });
@@ -339,7 +311,7 @@ export class CamWorkspace {
           <button class="ghost" type="button" data-act="cancel">Cancel</button>
           <span>
             <button class="ghost" type="button" data-act="margin">Change safe area</button>
-            <button class="primary" type="button" data-act="scrap" title="Downloads the file. Put scrap around the stock before running it.">Add scrap</button>
+            <button class="primary" type="button" data-act="scrap" title="Download, then add scrap around the stock">Add scrap</button>
           </span>
         </footer>
       </div>`;
@@ -352,7 +324,6 @@ export class CamWorkspace {
       close();
       if (act === 'scrap') go();
       else if (act === 'margin') {
-        this.exporter.close();
         this.host.showLayout();
         const m = document.getElementById('edgeMargin') as HTMLInputElement | null;
         m?.scrollIntoView({ block: 'center' });
@@ -375,13 +346,13 @@ export class CamWorkspace {
     const pad = Math.max(w, h) * 0.03;
     const parts: string[] = [];
     parts.push(`<rect class="sheetRect" x="0" y="0" width="${w}" height="${h}"/>`);
+    const info = this.sides[this.sideIndex].info;
+    const { x: ox, y: oy } = originPoint(cfg, w, h, zeroCorner(info));
     if (cfg.machine === 'gordix' && cfg.origin === 'center') {
       const r = gordixFit(currentTable(cfg));
-      parts.push(`<rect class="reach" x="${(w / 2 - r.x).toFixed(1)}" y="${(h / 2 - r.y).toFixed(1)}" width="${r.x * 2}" height="${r.y * 2}"><title>GORDIX work area</title></rect>`);
+      parts.push(`<rect class="reach" x="${(ox - r.x).toFixed(1)}" y="${y(oy + r.y)}" width="${r.x * 2}" height="${r.y * 2}"><title>GORDIX work area</title></rect>`);
     }
-    const info = this.sides[this.sideIndex].info;
     this.$('camKeyPin').hidden = !info?.pins;
-    const { x: ox, y: oy } = originPoint(cfg, w, h, zeroCorner(info));
     parts.push(`<g class="origin"><line x1="${ox - pad}" y1="${y(oy)}" x2="${ox + pad}" y2="${y(oy)}"/><line x1="${ox}" y1="${y(oy - pad)}" x2="${ox}" y2="${y(oy + pad)}"/></g>`);
     const path = (p: { x: number; y: number }[]) => 'M' + p.map((q) => `${q.x.toFixed(1)},${y(q.y)}`).join('L') + 'Z';
     parts.push(`<path class="camPart" d="${this.job!.parts.flat().map((r) => [r.outer, ...r.holes].map(path).join('')).join('')}"/>`);
@@ -483,7 +454,7 @@ export class CamWorkspace {
   }
 
   /** Preset bits follow the library: refresh their copies, or turn them custom if the library dropped them. */
-  private syncPresets() {
+  syncPresets() {
     const c = this.host.settings();
     c.tools = c.tools.map((t) => {
       if (!t.preset) return t;
@@ -498,7 +469,6 @@ export class CamWorkspace {
     this.syncPresets();
     const c = this.host.settings();
     const sheets = this.host.sheets();
-    const kerfs = [...new Set(sheets.map((s) => s.sheet.kerf))];
     const stocks = [...new Set(sheets.map((s) => s.sheet.thickness))].sort((a, b) => b - a);
     const gordix = c.machine === 'gordix';
     const sheet0 = sheets[0]?.sheet;
@@ -520,26 +490,26 @@ export class CamWorkspace {
         </div>
         <p class="hint jobSummary"><b>${gordix ? `GORDIX · Table ${table.id}` : MACHINE_LABELS.grbl}</b>${sheet0 ? ` · ${this.len(sheet0.w, false)} × ${this.len(sheet0.h)} sheet` : ''}</p>
         <label>Origin (X0 Y0)<select data-k="origin">
-          <option value="center" ${c.origin === 'center' ? 'selected' : ''}>Centre of the sheet</option>
+          <option value="center" ${c.origin === 'center' ? 'selected' : ''}>${activePoint(c) ? `Table centre, stock at zero point ${c.zeroPoint}` : 'Centre of the sheet'}</option>
           <option value="corner" ${c.origin === 'corner' ? 'selected' : ''}>${c.twoSided ? 'Datum corner' : 'Lower-left corner'}</option>
         </select></label>
-        ${gordix ? '' : numIn('rpm', 'Spindle RPM', 0, '100', '0 leaves the spindle command out.')}
+        ${gordix ? '' : numIn('rpm', 'Spindle RPM', 0, '100', '0 = no spindle command')}
       </section>
 
       <section>
-        <h2>Bits ${tip('Feeds in mm/min. GORDIX suggests 3–5 mm per pass in wood.')}</h2>
+        <h2>Bits ${tip('Feeds in mm/min. In wood, cut 3–5 mm per pass.')}</h2>
         <div class="tools">
           ${c.tools.map((t, i) => t.preset ? `<div class="toolRow preset">
             <div class="toolName">
               <div class="presetInfo"><b>${esc(t.name)}</b><small>${esc(this.bitSummary(t))}</small></div>
-              <button class="ghost" data-unlock="${i}" data-tip="Make an editable copy of this bit">Customize</button>
-              <button class="ghost x" data-del="${i}" data-tip="Remove this bit" aria-label="Remove ${esc(t.name)}" ${c.tools.length < 2 ? 'disabled' : ''}>${icon('close')}</button>
+              <button class="ghost" data-unlock="${i}" data-tip="Edit a copy">Customize</button>
+              <button class="ghost x" data-del="${i}" data-tip="Remove" aria-label="Remove ${esc(t.name)}" ${c.tools.length < 2 ? 'disabled' : ''}>${icon('close')}</button>
             </div>
           </div>` : `<div class="toolRow">
             <div class="toolName">
               <input data-tool="${i}" data-f="name" value="${esc(t.name)}" aria-label="Bit name"/>
-              <button class="ghost x" data-save="${i}" data-tip="${c.library.bits.some((b) => b.id === t.id) ? 'Update this bit in the library and lock it' : 'Save this bit to the library and lock it'}" aria-label="Save ${esc(t.name)} to the library">${icon('save')}</button>
-              <button class="ghost x" data-del="${i}" data-tip="Remove this bit" aria-label="Remove ${esc(t.name)}" ${c.tools.length < 2 ? 'disabled' : ''}>${icon('close')}</button>
+              <button class="ghost x" data-save="${i}" data-tip="${c.library.bits.some((b) => b.id === t.id) ? 'Update in library' : 'Save to library'}" aria-label="Save ${esc(t.name)} to the library">${icon('save')}</button>
+              <button class="ghost x" data-del="${i}" data-tip="Remove" aria-label="Remove ${esc(t.name)}" ${c.tools.length < 2 ? 'disabled' : ''}>${icon('close')}</button>
             </div>
             <label><span>Ø (mm)</span><input type="number" data-tool="${i}" data-f="diameter" value="${t.diameter}" min="0.1" step="any"/></label>
             <label><span>Feed (mm/min)</span><input type="number" data-tool="${i}" data-f="feed" value="${t.feed}" min="1" step="any"/></label>
@@ -549,15 +519,15 @@ export class CamWorkspace {
         </div>
         <div class="pair">
           <button class="ghost" id="camAddTool" type="button">${icon('plus')} Custom bit</button>
-          <button class="ghost" id="camLibrary" type="button" data-tip="Pick a preset bit from the library, or manage the library">Bit library…</button>
+          <button class="ghost" id="camLibrary" type="button" data-tip="Pick or manage saved bits">Bit library…</button>
         </div>
       </section>
 
       <section>
-        <h2>Operations ${tip('Each bit change starts a new file. Re-zero Z after changing bits.')}</h2>
+        <h2>Operations ${tip('One file per bit. Re-zero Z after each change.')}</h2>
         ${toolSel('pocketTool', 'Pockets')}
         ${toolSel('holeTool', 'Holes and slots')}
-        <label>${lt('Outlines', `Set in step 2, Layout, because it also sets the gap between parts (packed for ${kerfs.map(num).join(', ') || '—'} mm).`)}<input value="${esc(c.tools.find((t) => t.id === c.outlineTool)?.name ?? c.tools[0]?.name ?? '')} (${num((c.tools.find((t) => t.id === c.outlineTool) ?? c.tools[0]).diameter)} mm)" disabled/></label>
+        <label>${lt('Outlines', 'Set on the Layout step.')}<input value="${esc(c.tools.find((t) => t.id === c.outlineTool)?.name ?? c.tools[0]?.name ?? '')} (${num((c.tools.find((t) => t.id === c.outlineTool) ?? c.tools[0]).diameter)} mm)" disabled/></label>
         ${check('labels', 'Mark part names with the laser')}
         ${c.labels ? `<div class="pair">${numIn('labelHeight', 'Text height (mm)', 3)}${numIn('laserFeed', 'Laser feed (mm/min)', 1)}</div>${gordix ? '' : numIn('laserPower', 'Laser power (%)', 0, '1')}` : ''}
       </section>
@@ -567,40 +537,26 @@ export class CamWorkspace {
       <section>
         <h2>Fit</h2>
         ${stocks.map((t) => `<label>Measured ${num(t)} mm stock<input type="number" data-stock="${stockKey(t)}" value="${c.stockActual[stockKey(t)] ?? ''}" placeholder="${num(t)}" min="0.5" step="any"/></label>`).join('')}
-        ${numIn('fitAllowance', 'Fit allowance (mm)', -5, 'any', 'Slots, holes and pockets get this much wider; tabs and outlines this much narrower.', 'fit')}
-        ${check('dogbones', 'Dogbone corners', 'Notches inside corners so square tabs seat fully.', 'dogbone')}
+        ${numIn('fitAllowance', 'Fit allowance (mm)', -5, 'any', 'Widens slots, holes and pockets; narrows tabs and outlines.', 'fit')}
+        ${check('dogbones', 'Dogbone corners', 'Notches inside corners so square tabs fit.', 'dogbone')}
       </section>
 
       <section>
         <h2>Cutting</h2>
-        <div class="pair">${numIn('throughExtra', 'Extra depth (mm)', 0, 'any', 'Through cuts go this far below the stock so parts come free.', 'depth')}${numIn('safeZ', 'Safe height (mm)', 0.5)}</div>
+        <div class="pair">${numIn('throughExtra', 'Extra depth (mm)', 0, 'any', 'How far through cuts go below the stock.', 'depth')}${numIn('safeZ', 'Safe height (mm)', 0.5)}</div>
         <label>Pocket stepover (% of bit)<input type="number" data-k="stepover" data-scale="100" value="${Math.round(c.stepover * 100)}" min="10" max="90" step="5"/></label>
-        ${check('clearOffcuts', 'Clear small offcuts', "Small pieces that would come loose and fly around are milled away instead: through holes and slots, and scrap trapped between parts. Turn off to cut holes around their edge and leave scrap as it falls.")}
+        ${check('clearOffcuts', 'Clear small offcuts', "Mills away small loose pieces so they can't fly around.")}
         ${c.clearOffcuts ? numIn('clearOffcutsUpTo', 'Up to (mm, longest side)', 1) : ''}
-        ${check('ramp', 'Ramp into each pass', "Eases the bit in along the path instead of plunging. GORDIX Studio's editor can't adjust the depth of ramped files.", 'ramp')}
+        ${check('ramp', 'Ramp into each pass', "Eases the bit in. GORDIX Studio can't adjust the depth of ramped files.", 'ramp')}
         ${c.ramp ? numIn('rampAngle', 'Ramp angle (°)', 1) : ''}
       </section>
 
       <section>
         <h2>Tabs</h2>
-        ${check('tabs', 'Holding tabs', "Short bridges of uncut wood hold each part in the sheet so it can't shift on the last pass. Snap or trim them after cutting.", 'tabs')}
+        ${check('tabs', 'Holding tabs', "Uncut bridges hold parts in place. Trim after cutting.", 'tabs')}
         ${c.tabs ? `${check('tabsOnHoles', 'Tabs on holes too')}
           <div class="pair">${numIn('tabHeight', 'Height (mm)')}${numIn('tabWidth', 'Width (mm)')}</div>
           ${numIn('tabSpacing', 'Spacing (mm)', 1)}` : ''}
-      </section>
-
-      <section>
-        <h2>Dry run</h2>
-        ${this.edgeReachWarning(c)}
-        <div class="pair">
-          <button class="ghost" id="camAirDl" type="button" data-tip-art="air" data-tip="${gordix
-            ? `Downloads this sheet's cutting files with the bit kept at the ${num(Math.max(0.5, c.safeZ))} mm safe height, so the whole job runs in the air and nothing touches the material. Laser label files are left out.`
-            : `Downloads this sheet's cutting files raised ${num(Math.max(1, c.airLift))} mm, so the whole job runs in the air and nothing touches the material. Laser label files are left out.`}" ${this.boundsBlocked() ? 'disabled' : ''}>Air cut G-code</button>
-          <button class="ghost" id="camBounds" type="button" data-tip-art="bounds" data-tip="Downloads one file that moves the bit to the ${c.twoSided ? "stock's datum corner, for the side on screen," : "stock sheet's lower-left corner"} at safe height and stops there, with nothing switched on, so you can line the stock's corner up under it." ${this.boundsBlocked() ? 'disabled' : ''}>Bounds G-code</button>
-        </div>
-        <button class="ghost" id="camPenBounds" type="button" data-tip-art="penBounds" data-tip="Downloads a pen plotter file that draws ${c.twoSided ? "the stock sheet's whole outline. Draw it once under the stock before side A; the same lines check the stock after the flip." : "the stock sheet's left edge, with 10 cm of its top and bottom edges, so you can place the stock against it."} Edges past the GORDIX's reach are left out. Put a pen in the machine and zero Z with its tip touching the surface; it draws ${num(c.penDepth)} mm below that. Nothing is cut." ${this.boundsBlocked() ? 'disabled' : ''}>Draw stock edge with pen</button>
-        ${gordix ? '' : numIn('airLift', 'Air cut height (mm)', 1)}
-        ${numIn('penDepth', 'Pen depth below Z0 (mm)', 0, 'any', 'How far the pen file pushes the pen below Z0 so it presses on the material. Raise it if the line is faint or missing; a spring-loaded pen holder takes up the extra.')}
       </section>`;
   }
 
@@ -608,15 +564,19 @@ export class CamWorkspace {
   private pinSteps(c: CamSettings) {
     const stock = this.job?.stock ?? 18;
     const { max, shop } = pinLength(stock, c);
+    const point = activePoint(c);
     return `<b>Pins line up the flip, so the stock doesn't have to be square.</b>
       <ol>
         <li>Run the table file on the bare table.</li>
-        <li>Lay the stock over the holes, fix it down and run side A. It drills the same holes through the stock.</li>
-        <li>Turn the stock over, push the pins through it into the table, zero Z and run side B.</li>
+        <li>${point ? `Stand the corner square at zero point ${point.id}, push the stock into it` : 'Lay the stock over the holes'}, fix it down and run side A. It drills the same holes through the stock.</li>
+        <li>${point ? 'Lift the square off. ' : ''}Turn the stock over, push the pins through it into the table, zero Z and run side B.</li>
       </ol>
       <p>Pins: <b>${num(c.pinDiameter)} × ${shop ? `${shop} mm` : `${max} mm, cut to length`}</b>. Longer than ${max} mm and they reach the top of ${num(stock)} mm stock, in the machine's way.</p>
       <p><b>Don't zero X or Y again until side B is done.</b>${c.machine === 'gordix' ? ' Leave the GORDIX switched on too: it loses its position when the power goes off.' : ''}</p>`;
   }
+
+  /** Whether the pin steps box is open. Kept here, not in the DOM, so it survives re-renders of the panel. */
+  private pinInfoOpen = false;
 
   /** The pin notice depends on the planned stock thickness, so refresh it without redrawing the panel. */
   private renderPinHint() {
@@ -627,18 +587,19 @@ export class CamWorkspace {
   /** Two-sided machining: the datum corner, the flip, and what keeps the two sides lined up. */
   private twoSidedSection(c: CamSettings, w: number, h: number) {
     const on = c.twoSided;
-    const head = `<h2>Two-sided ${tip('Cuts both faces of the sheet: side A, turn it over, then side B. Pockets on the back of a part are cut on side B.')}</h2>
+    const head = `<h2>Two-sided ${tip('Cut side A, flip the sheet, cut side B.')}</h2>
       <label class="check"><input type="checkbox" data-k="twoSided" ${on ? 'checked' : ''}/> Machine both sides</label>`;
     if (!on) return `<section>${head}</section>`;
-    const landed = flipCorner(c.datum, c.flip);
+    const point = activePoint(c), datum = datumOf(c);
+    const landed = flipCorner(datum, c.flip);
     const through = (v: CamSettings['throughSide'], label: string) => `<option value="${v}" ${v === c.throughSide ? 'selected' : ''}>${label}</option>`;
     // Both little sheets keep the real sheet's shape, within reason for a sidebar.
     const ratio = Math.min(2.2, Math.max(0.6, w / h)).toFixed(3);
-    const corner = (k: Corner) => `<button type="button" class="corner ${k} ${k === c.datum ? 'on' : ''}" data-datum="${k}" aria-pressed="${k === c.datum}" aria-label="${CORNER_NAME[k]} corner"></button>`;
+    const corner = (k: Corner) => `<button type="button" class="corner ${k} ${k === datum ? 'on' : ''}" data-datum="${k}" aria-pressed="${k === datum}" ${point ? 'disabled' : ''} aria-label="${CORNER_NAME[k]} corner"></button>`;
     return `<section>${head}
-      <span class="fieldLabel">Datum corner ${tip('One corner of the stock that both sides are lined up on. Mark it on the wood: it is the same corner after the flip, in a new place on the machine.')}</span>
+      <span class="fieldLabel">Datum corner ${tip('Lines up both sides. Mark this corner on the wood.')}</span>
       <div class="datumPick">
-        <div><div class="miniSheet" style="aspect-ratio:${ratio}" role="group" aria-label="Datum corner on side A">${CORNERS.map(corner).join('')}</div><small>Side A: pick a corner</small></div>
+        <div><div class="miniSheet" style="aspect-ratio:${ratio}" role="group" aria-label="Datum corner on side A">${CORNERS.map(corner).join('')}</div><small>Side A: ${point ? `in the square at zero point ${point.id}` : 'pick a corner'}</small></div>
         <svg class="ico" aria-hidden="true"><use href="#i-arrow" /></svg>
         <div><div class="miniSheet back flip-${c.flip}" style="aspect-ratio:${ratio}" role="img" aria-label="On side B the datum is ${CORNER_NAME[landed]}"><i class="corner on ${landed}"></i></div><small>Side B: ${CORNER_NAME[landed]}</small></div>
       </div>
@@ -646,23 +607,24 @@ export class CamWorkspace {
       <div class="seg" role="group" aria-label="Flip">
         ${(['x', 'y'] as const).map((f) => `<button type="button" data-flip="${f}" class="${f === c.flip ? 'on' : ''}" aria-pressed="${f === c.flip}">${FLIP_NAME[f][0].toUpperCase()}${FLIP_NAME[f].slice(1)}</button>`).join('')}
       </div>
-      <label><span>Cut parts out on ${tip('Side B, last keeps the stock whole and stiff until the end. Side A, first leaves the parts held by tabs through the flip. Half from each side gives cleaner edges and suits thick stock; tabs are left on side B.')}</span><select data-k="throughSide">
+      <label><span>Cut parts out on ${tip('B keeps the stock stiffest. Half each gives cleaner edges.')}</span><select data-k="throughSide">
         ${through('b', 'Side B, last')}${through('a', 'Side A, first')}${through('both', 'Half from each side')}
       </select></label>
-      <label class="check"><input type="checkbox" data-k="pins" ${c.pins ? 'checked' : ''}/> Alignment pins ${tip('Two pins through the stock into the table line it up after the flip, whatever the state of its edges. A table file drills their holes in the table, and side A drills the same holes through the stock.')}</label>
+      <label class="check"><input type="checkbox" data-k="pins" ${c.pins ? 'checked' : ''}/> Alignment pins ${tip('Two pins into the table line the stock up after the flip.')}</label>
       ${c.pins ? `<div class="pair">
           <label><span>Pin diameter (mm)</span><input type="number" data-k="pinDiameter" value="${c.pinDiameter}" min="1" step="any"/></label>
           <label><span>Depth in table (mm)</span><input type="number" data-k="pinDepth" value="${c.pinDepth}" min="2" step="any"/></label>
         </div>
-        <label><span>Extra hole width (mm) ${tip('How much wider than the pin its holes are cut. Raise it if the pins are too tight, lower it if the stock can shift.')}</span><input type="number" data-k="pinClearance" value="${c.pinClearance}" min="0" step="0.05"/></label>
-        <label><span>Position ${tip('Automatic puts the pins as far apart as the waste on this sheet allows. Set by hand to use the same holes in the table for every sheet of this size.')}</span><select data-k="pinPlace">
+        <label><span>Extra hole width (mm) ${tip('Raise if pins are tight, lower if the stock shifts.')}</span><input type="number" data-k="pinClearance" value="${c.pinClearance}" min="0" step="0.05"/></label>
+        <label><span>Position ${tip('Set by hand to reuse the same table holes for every sheet.')}</span><select data-k="pinPlace">
           <option value="auto" ${c.pinPlace === 'auto' ? 'selected' : ''}>Automatic</option><option value="set" ${c.pinPlace === 'set' ? 'selected' : ''}>Set by hand</option>
         </select></label>
         ${c.pinPlace === 'set' ? `<div class="pair">
           <label><span>In from ${c.flip === 'x' ? 'left and right' : 'top and bottom'} (mm)</span><input type="number" data-k="pinInset" value="${num(c.pinInset)}" min="0" step="any"/></label>
           <label><span>${c.flip === 'x' ? 'Up from the bottom' : 'Across from the left'} (mm)</span><input type="number" data-k="pinOffset" value="${num(c.pinOffset)}" min="0" step="any"/></label>
         </div>` : ''}
-        <div class="notice info squareWarn" id="camPinSteps">${this.pinSteps(c)}</div>` : `<div class="warn squareWarn">
+        <button class="ghost pinInfoBtn" id="camPinInfo" type="button" aria-expanded="${this.pinInfoOpen}" aria-controls="camPinSteps">More info</button>
+        <div class="notice info squareWarn pinInfo${this.pinInfoOpen ? ' open' : ''}" id="camPinSteps">${this.pinSteps(c)}</div>` : `<div class="warn squareWarn">
         <b>Check that the stock is square.</b> Side B is only as accurate as the stock's corners. Measure both diagonals: they should match.
         <ol>
           <li><b>Draw the stock's outline.</b> Before side A, draw it with the pen on the surface under the stock. After the flip, set the datum corner back on the lines. A gap anywhere else shows how far out of square the stock is.</li>
@@ -670,7 +632,7 @@ export class CamWorkspace {
         </ol>
         <div class="warnActions">
           <button class="ghost" id="camPenOutline" type="button" ${this.boundsBlocked() ? 'disabled' : ''}>Draw stock edge with pen</button>
-          <button class="ghost" id="camSquare" type="button" data-tip="A 100 × 100 mm L with two countersunk screw holes in each arm, to 3D print. It is made just lower than this stock, so the machine clears it.">Download alignment square (.stl)</button>
+          <button class="ghost" id="camSquare" type="button" data-tip="100 mm L to 3D print, lower than this stock">Download alignment square (.stl)</button>
         </div>
       </div>`}
     </section>`;
@@ -743,8 +705,10 @@ export class CamWorkspace {
       const c = this.host.settings();
       if (el.id === 'camToLayout') {
         this.host.showLayout();
-      } else if (el.id === 'camBounds') {
-        this.downloadEdge(boundsItem);
+      } else if (el.id === 'camPinInfo') {
+        this.pinInfoOpen = !this.pinInfoOpen;
+        el.setAttribute('aria-expanded', String(this.pinInfoOpen));
+        document.getElementById('camPinSteps')?.classList.toggle('open', this.pinInfoOpen);
       } else if (el.dataset.datum) {
         c.datum = el.dataset.datum as Corner;
         changed(true);
@@ -755,10 +719,8 @@ export class CamWorkspace {
         panel.querySelector<HTMLElement>(`[data-flip="${c.flip}"]`)?.focus();
       } else if (el.id === 'camSquare') {
         this.downloadSquare();
-      } else if (el.id === 'camPenBounds' || el.id === 'camPenOutline') {
-        this.downloadEdge(penItem);
-      } else if (el.id === 'camAirDl') {
-        this.saveItems((it) => it.id.startsWith('air-'));
+      } else if (el.id === 'camPenOutline') {
+        this.downloadPen();
       } else if (el.id === 'camLibrary') {
         this.library.open();
       } else if (el.id === 'camAddTool') {

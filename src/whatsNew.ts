@@ -12,6 +12,18 @@ const BUILD = __APP_BUILD__;
 /** Newest first. Keep each line short: what changed, in the words the app uses. */
 const CHANGELOG: { version: string; items: [string, string][] }[] = [
   {
+    version: '0.5.0',
+    items: [
+      ['Zero points.', 'Drill peg holes for a printed corner square in up to five places on each GORDIX table, then pick one and push the stock into the square. Set up zero points on the Layout step shows every table and its points on a drawing. No more centring scrap by eye.'],
+      ['Manual layout.', 'Switch Layout to Manual to drag, rotate and nudge parts, or move them to another sheet. Right-click a part to leave it off.'],
+      ['Export step.', 'One table lists every file for each sheet: cutting, set-up and rehearsal, DXF and SVG. Tick what you want and save it all at once. The sidebar switches the optional files on. It says so if you skipped Simulate.'],
+      ['Simulate.', 'The new name for Visualize.'],
+      ['File numbers.', 'Names now count in tens, like 020_sideA_s1_6mm, so the GORDIX lists them in run order.'],
+      ['Less chatter.', 'Pockets, holes and outlines are cut with the bit pushing against the wood (conventional milling) instead of climbing.'],
+      ['Room at the edge.', 'CNC parts stay at least one bit width in from the stock\'s edge, so every side gets cut.'],
+    ],
+  },
+  {
     version: '0.4.0',
     items: [
       ['Two-sided machining.', 'Tick Machine both sides on the G-code step: pick a datum corner and a flip, and get side A and side B files.'],

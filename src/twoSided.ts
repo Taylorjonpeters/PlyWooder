@@ -1,4 +1,5 @@
-import { currentTable, gordixFit, pinTool, planPinTable, planSheet, stockSupport, type CamFile, type CamJob, type CamSettings, type CamSheet, type Corner, type Flip, type SideInfo, type ThroughMode } from './cam';
+import { activePoint, currentTable, gordixFit, pinTool, planPinTable, planSheet, stockSupport, tablePoints, type CamFile, type CamJob, type CamSettings, type CamSheet, type Corner, type Flip, type SideInfo, type ThroughMode } from './cam';
+import { pegHoles } from './alignSquare';
 import { offsetRegions, type Poly, type Pt, type Region } from './geom';
 
 /**
@@ -13,6 +14,9 @@ import { offsetRegions, type Poly, type Pt, type Region } from './geom';
 export const CORNERS: Corner[] = ['ll', 'lr', 'ul', 'ur'];
 export const CORNER_NAME: Record<Corner, string> = { ll: 'lower-left', lr: 'lower-right', ul: 'upper-left', ur: 'upper-right' };
 export const FLIP_NAME: Record<Flip, string> = { x: 'left to right', y: 'bottom to top' };
+
+/** The datum corner as the stock lies for side A. At a zero point it is the corner in the square. */
+export const datumOf = (cfg: CamSettings): Corner => (activePoint(cfg) ? 'll' : cfg.datum);
 
 /** Where a corner of the stock lands on the machine once the stock is turned over. */
 export const flipCorner = (c: Corner, flip: Flip): Corner =>
@@ -90,7 +94,11 @@ function pinClearance(sheet: CamSheet, cfg: CamSettings, jobs: { job: CamJob; ba
     }
     return on;
   };
+  // Holes already meant for the corner square: a pin beside or in one has nothing to hold it.
+  const point = activePoint(cfg);
+  const taken = point ? pegHoles(tablePoints(cfg).filter((q) => q.drilled || q.id === point.id)).map((q) => ({ x: q.x - point.x, y: q.y - point.y })) : [];
   return (p: Pt) => {
+    if (taken.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 2 * r + PIN_CLEAR)) return false;
     const e = r + PIN_EDGE;
     if (p.x < e || p.y < e || p.x > sheet.w - e || p.y > sheet.h - e) return false;
     if (solid.some((poly) => inside(p, poly))) return false;
@@ -128,10 +136,13 @@ export function placePins(sheet: CamSheet, cfg: CamSettings, jobs: { job: CamJob
   pairs.sort((a, b) => b.apart - a.apart);
 
   const reach = cfg.machine === 'gordix' ? gordixFit(currentTable(cfg)) : null;
-  const within = (p: Pt, half: { x: number; y: number } | null) =>
-    !half || (Math.abs(p.x - sheet.w / 2) <= half.x - cfg.pinDiameter && Math.abs(p.y - sheet.h / 2) <= half.y - cfg.pinDiameter);
+  const middle = { x: sheet.w / 2, y: sheet.h / 2 }, point = activePoint(cfg);
+  // The machine reaches as far either way from the table's centre, wherever the sheet lies.
+  const centre = point ? { x: -point.x, y: -point.y } : middle;
+  const within = (p: Pt, half: { x: number; y: number } | null, from = middle) =>
+    !half || (Math.abs(p.x - from.x) <= half.x - cfg.pinDiameter && Math.abs(p.y - from.y) <= half.y - cfg.pinDiameter);
   const find = (half: { x: number; y: number } | null, min: number) =>
-    pairs.find((q) => q.apart >= min && q.pins.every((p) => within(p, half) && within(p, reach)) && q.pins.every(clear))?.pins;
+    pairs.find((q) => q.apart >= min && q.pins.every((p) => within(p, half) && within(p, reach, centre)) && q.pins.every(clear))?.pins;
   // Rather a little closer together than have the machine drive off the stock to drill them.
   const support = stockSupport(sheet, cfg);
   return (support && find(support, U * 0.4)) ?? find(null, PIN_MIN_APART) ?? null;
@@ -141,7 +152,14 @@ const MODES: Record<CamSettings['throughSide'], [ThroughMode, ThroughMode]> = { 
 
 /** Plan a sheet: one job, or side A then side B when two-sided machining is on. */
 export function planSides(sheet: CamSheet, cfg: CamSettings): SideJob[] {
-  if (!cfg.twoSided) return [{ sheet, job: planSheet(sheet, cfg) }];
+  const point = activePoint(cfg);
+  const undrilled = point && !point.drilled ? [`Zero point ${point.id} isn't marked as drilled. Drill it with the file under Set up zero points on the Layout step, then tick Drilled there.`] : [];
+  if (!cfg.twoSided) {
+    const job = planSheet(sheet, cfg);
+    job.warnings.push(...undrilled);
+    return [{ sheet, job }];
+  }
+  const datum = datumOf(cfg);
   const [a, b] = MODES[cfg.throughSide];
   const back = flipSheet(sheet, cfg.flip);
   let jobA = planSheet(sheet, cfg, a);
@@ -149,19 +167,20 @@ export function planSides(sheet: CamSheet, cfg: CamSettings): SideJob[] {
   const registered = cfg.pins ? planPins(sheet, cfg, jobA, jobB) : { warnings: [] };
   const { pins } = registered;
   if (pins) jobA = planSheet(sheet, cfg, a, pins);
-  jobA.warnings.push(...registered.warnings);
+  jobA.warnings.push(...undrilled, ...registered.warnings);
+  if (point && !cfg.pins) jobA.warnings.push(`Zero point ${point.id} only places the stock for side A. Turn on Alignment pins to line it up again after the flip.`);
   if (cfg.throughSide === 'a' && !(cfg.tabs && cfg.tabHeight > 0 && cfg.tabWidth > 0)) {
     jobA.warnings.push('Parts come loose on side A, so nothing holds them for side B. Turn holding tabs on, or cut the parts out on side B.');
   }
-  const infoA: SideInfo = { side: 'a', flip: cfg.flip, datum: cfg.datum, through: a, pins, zero: pins && cfg.datum };
+  const infoA: SideInfo = { side: 'a', flip: cfg.flip, datum, through: a, pins, zero: pins && datum };
   return [
     { sheet, job: jobA, info: infoA, table: pins && { file: planPinTable(pins, cfg), info: { ...infoA, side: 'table' } } },
     // Names are marked once, on side A.
     {
       sheet: back, job: jobB,
       info: {
-        side: 'b', flip: cfg.flip, datum: flipCorner(cfg.datum, cfg.flip), through: b,
-        pins: pins?.map((p) => flipPoint(p, cfg.flip, sheet.w, sheet.h)), zero: pins && cfg.datum,
+        side: 'b', flip: cfg.flip, datum: flipCorner(datum, cfg.flip), through: b,
+        pins: pins?.map((p) => flipPoint(p, cfg.flip, sheet.w, sheet.h)), zero: pins && datum,
       },
     },
   ];
@@ -176,7 +195,7 @@ function planPins(sheet: CamSheet, cfg: CamSettings, jobA: CamJob, jobB: CamJob)
   if (!pins) return { warnings: ['Alignment pins left out: no clear spot for two of them. Add edge margin on the Layout step, or use a bigger sheet.'] };
   if (cfg.pinPlace === 'set') {
     if (Math.hypot(pins[0].x - pins[1].x, pins[0].y - pins[1].y) < width * 2) return { warnings: ['Alignment pins left out: the two are on top of each other. Move them closer to the edges.'] };
-    if (!pins.every(pinClearance(sheet, cfg, jobs))) return { pins, warnings: ["An alignment pin is too close to a part, a cut or the stock's edge. Move it before cutting."] };
+    if (!pins.every(pinClearance(sheet, cfg, jobs))) return { pins, warnings: ["An alignment pin is too close to a part, a cut, the stock's edge or a hole for the corner square. Move it before cutting."] };
   }
   return { pins, warnings: [] };
 }

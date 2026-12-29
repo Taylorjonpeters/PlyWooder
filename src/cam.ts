@@ -79,6 +79,12 @@ export type SideInfo = {
   zero?: Corner;
 };
 
+/**
+ * A place on a GORDIX table where the corner square's pegs fit (src/zeroPoints.ts). X and Y are the
+ * square's inside corner, measured from the table's centre, which is always the machine's X0 Y0.
+ */
+export type ZeroPoint = { id: number; x: number; y: number; /** Goes in the drilling file. */ drill: boolean; /** Its holes are in the table, so it must not move. */ drilled: boolean };
+
 export type CamSettings = {
   machine: MachineId;
   origin: 'center' | 'corner';
@@ -87,6 +93,10 @@ export type CamSettings = {
   tableId: number;
   /** Name of the table.cfg the tables came from; empty for Studio's defaults. */
   tablesFile: string;
+  /** Where the corner square can stand on each GORDIX table, by table id. A table not listed has the suggested points. */
+  zeroPoints: Record<string, ZeroPoint[]>;
+  /** The zero point the stock's lower-left corner goes to, by id; 0 centres the stock on the table. */
+  zeroPoint: number;
   /** Spindle speed for GRBL machines (M3). 0 leaves it out. */
   rpm: number;
   tools: Tool[];
@@ -132,6 +142,10 @@ export type CamSettings = {
   airLift: number;
   /** How far below Z0 the "Draw bounds with pen" file pushes the pen, mm, so it presses on the material. */
   penDepth: number;
+  /** Set-up files the Export step offers: the cutting files run in the air, the corner bounds, the pen outline. */
+  dryAir: boolean;
+  dryBounds: boolean;
+  dryPen: boolean;
   /**
    * The lift writeGcode applies, mm: 0 for the real files, airLift for the air cut download. Set
    * per download by the G-code view, never saved as a standing setting.
@@ -188,13 +202,13 @@ export const DEFAULT_LIBRARY = (): BitLibrary => ({
  * editor reads the step-down from the two shallowest depths, which a ramp blurs.
  */
 export const CAM_DEFAULTS: CamSettings = {
-  machine: 'gordix', origin: 'center', tables: [], tableId: 1, tablesFile: '', rpm: 12000,
+  machine: 'gordix', origin: 'center', tables: [], tableId: 1, tablesFile: '', zeroPoints: {}, zeroPoint: 0, rpm: 12000,
   tools: DEFAULT_TOOLS, library: DEFAULT_LIBRARY(), pocketTool: 'sed0602-60l', holeTool: 'sed0602-60l', outlineTool: 'sed0602-60l',
   stockActual: {}, fitAllowance: 0, dogbones: false,
   throughExtra: 0.5, safeZ: 2, stepover: 0.4, ramp: false, rampAngle: 10,
   clearOffcuts: true, clearOffcutsUpTo: 100,
   tabs: true, tabsOnHoles: true, tabHeight: 3, tabWidth: 5, tabSpacing: 400,
-  labels: false, labelHeight: 12, laserFeed: 1000, laserPower: 60, airCut: 0, airLift: 25, penDepth: 1,
+  labels: false, labelHeight: 12, laserFeed: 1000, laserPower: 60, airCut: 0, airLift: 25, penDepth: 1, dryAir: false, dryBounds: false, dryPen: false,
   twoSided: false, datum: 'll', flip: 'x', throughSide: 'b',
   pins: false, pinDiameter: 8, pinClearance: 0.2, pinDepth: 10, pinPlace: 'auto', pinInset: 30, pinOffset: 30,
 };
@@ -318,6 +332,33 @@ export function gordixFit(t: GordixTable) {
   return { x: r.x, y: r.y, longY: r.y > r.x };
 }
 
+/**
+ * Five zero points to start from: one near the lower-left limit for big sheets, two nearer the middle
+ * for small ones, and one each for long pieces along X and along Y.
+ */
+export function suggestedPoints(t: GordixTable): ZeroPoint[] {
+  const { x, y } = tableReach(t);
+  const far = { x: 20 - x, y: 20 - y };
+  return [far, { x: -x * 0.6, y: -y * 0.6 }, { x: -x * 0.3, y: -y * 0.3 }, { x: far.x, y: -y * 0.2 }, { x: -x * 0.2, y: far.y }]
+    .map((p, i) => ({ id: i + 1, x: Math.round(p.x), y: Math.round(p.y), drill: true, drilled: false }));
+}
+
+/** The selected table's zero points. */
+export const tablePoints = (cfg: CamSettings): ZeroPoint[] => {
+  const t = currentTable(cfg);
+  return cfg.zeroPoints[t.id] ?? suggestedPoints(t);
+};
+
+/** The zero point in use, or null when the stock is centred on the table or the machine has none. */
+export const activePoint = (cfg: CamSettings): ZeroPoint | null =>
+  (cfg.machine === 'gordix' && cfg.origin === 'center' && cfg.zeroPoint ? tablePoints(cfg).find((p) => p.id === cfg.zeroPoint) ?? null : null);
+
+/** The biggest sheet the GORDIX reaches all of, with its lower-left corner at `p` or centred on the table. */
+export function largestSheet(cfg: CamSettings, p: ZeroPoint | null = activePoint(cfg)) {
+  const r = tableReach(currentTable(cfg));
+  return p ? { w: Math.max(0, r.x - p.x), h: Math.max(0, r.y - p.y) } : { w: r.x * 2, h: r.y * 2 };
+}
+
 
 /**
  * The GORDIX drives on the surface under it. When the stock is smaller than the table's work area,
@@ -342,10 +383,25 @@ export function leavesSupport(moves: { x: number; y: number }[], sheet: { w: num
 
 const toolById = (cfg: CamSettings, id: string): Tool => cfg.tools.find((t) => t.id === id) ?? cfg.tools[0] ?? DEFAULT_TOOLS[0];
 
+const inside = (p: Pt, poly: Poly) => {
+  let hit = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) hit = !hit;
+  }
+  return hit;
+};
 const pathLength = (p: Pt[]) => p.slice(1).reduce((s, q, i) => s + Math.hypot(q.x - p[i].x, q.y - p[i].y), 0);
 const ccw = (p: Poly) => (area(p) >= 0 ? p : [...p].reverse());
 const cw = (p: Poly) => (area(p) <= 0 ? p : [...p].reverse());
 const circle = (c: Pt, r: number, n = 32): Poly => Array.from({ length: n }, (_, i) => ({ x: c.x + r * Math.cos((2 * Math.PI * i) / n), y: c.y + r * Math.sin((2 * Math.PI * i) / n) }));
+
+/**
+ * Offset rings the other way round. offsetRegions leaves the wood on the bit's right, which with a
+ * clockwise spindle is climb milling: the bit pulls itself along and chatters on a light, belt-driven
+ * machine. With the wood on its left (conventional milling) it pushes back steadily.
+ */
+const conventional = (polys: Poly[]): Poly[] => polys.map((p) => [...p].reverse());
 
 /** Turns of at least this much are corners a round bit can't reach; smaller ones are curve facets. */
 const CORNER_TURN = (45 * Math.PI) / 180;
@@ -530,8 +586,11 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
     }
   };
 
-  /** All passes of one path down to `depth`; open paths zig-zag so the bit never lifts between depths. */
-  const cutPath = (route: Pt[], closed: boolean, depth: number, op: OpKind, tabTop: number, withTabs: boolean, grid?: number) => {
+  /**
+   * All passes of one path down to `depth`. Open paths zig-zag so the bit never lifts between depths,
+   * unless `oneWay` keeps every pass in the path's own direction.
+   */
+  const cutPath = (route: Pt[], closed: boolean, depth: number, op: OpKind, tabTop: number, withTabs: boolean, grid?: number, oneWay = closed) => {
     if (route.length < 2) return;
     // Offsetting leaves specks of moves along curves, which make the machine stutter.
     const pts = thinPath(route, CURVE_TOL / 2);
@@ -541,11 +600,11 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
     const tabs = withTabs ? tabZones(L, cfg, tool.diameter, rampLength(depth / lv.length)) : [];
     let forward = true, from = 0;
     for (const z of lv) {
-      const path = forward || closed ? pts : [...pts].reverse();
-      const zones = forward || closed ? tabs : tabs.map(([a, b]) => [L - b, L - a] as [number, number]).reverse();
+      const path = forward ? pts : [...pts].reverse();
+      const zones = forward ? tabs : tabs.map(([a, b]) => [L - b, L - a] as [number, number]).reverse();
       pass(path, z, from, op, zones, tabTop);
       from = z;
-      if (!closed) forward = !forward;
+      if (!oneWay) forward = !forward;
     }
   };
 
@@ -571,7 +630,7 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
   const spiral = (c: Pt, r: number, depth: number, op: OpKind) => {
     // Sides within 0.01 mm of the circle: shorter ones only make the machine stutter.
     const n = Math.max(12, Math.ceil(Math.PI / Math.acos(1 - 0.01 / r) / 4) * 4);
-    const ring = circle(c, r, n);
+    const [ring] = conventional([circle(c, r, n)]);
     const drop = Math.min(tool.depthPerPass, (2 * Math.PI * r * tool.plungeFeed) / tool.feed);
     const down = Math.ceil((depth / drop) * n);
     rapidTo(ring[0], op);
@@ -581,6 +640,24 @@ function routerWriter(tool: Tool, cfg: CamSettings) {
 
   const finish = () => { if (moves.length && cur.z < safe) push({ rapid: true, x: cur.x, y: cur.y, z: safe, op: moves[moves.length - 1].op }); return moves; };
   return { cutPath, drill, spiral, finish, get pos() { return { x: cur.x, y: cur.y }; } };
+}
+
+/**
+ * An outline cut turned so the part is on the bit's left (conventional milling), and whether to keep
+ * every pass that way. A cut shared by two parts has one on each side, so its direction doesn't matter.
+ */
+function outlineWay(pts: Pt[], parts: Poly[], bit: number): { pts: Pt[]; oneWay: boolean } {
+  const reach = bit / 2 + 0.3;
+  let left = 0, right = 0, total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], L = Math.hypot(b.x - a.x, b.y - a.y);
+    if (L < 1e-6) continue;
+    const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, nx = (-(b.y - a.y) / L) * reach, ny = ((b.x - a.x) / L) * reach;
+    total += L;
+    if (parts.some((p) => inside({ x: m.x + nx, y: m.y + ny }, p))) left += L;
+    if (parts.some((p) => inside({ x: m.x - nx, y: m.y - ny }, p))) right += L;
+  }
+  return { pts: right > left ? [...pts].reverse() : pts, oneWay: Math.abs(left - right) > total / 4 };
 }
 
 /** Closed loops in nearest-neighbour order from `start`, each starting at its closest vertex. */
@@ -621,7 +698,7 @@ function cutPins(w: ReturnType<typeof routerWriter>, pins: Pt[], cfg: CamSetting
     if (wall < 0.02) continue;
     const rings = Math.ceil(wall / step - 1e-9);
     for (let k = 1; k <= rings; k++) {
-      const ring = circle(p, (wall * k) / rings, 48);
+      const [ring] = conventional([circle(p, (wall * k) / rings, 48)]);
       w.cutPath([...ring, ring[0]], true, depth, 'pin', -Infinity, false);
     }
   }
@@ -705,7 +782,7 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMo
       for (let k = 0; k < 10000; k++) {
         const polys = offsetRegions(shaped, -(tPocket.diameter / 2 + k * step)).filter((p) => p.length >= 3);
         if (!polys.length) break;
-        rings.push(polys);
+        rings.push(conventional(polys));
       }
       if (!rings.length) { smallPockets++; continue; }
       pocketRings.push({ depth: pk.depth, rings: rings.reverse() });
@@ -736,11 +813,11 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMo
     if (!loops.length) { smallHoles++; continue; }
     const bb = bbox(hole);
     if (Math.max(bb.maxX - bb.minX, bb.maxY - bb.minY) > clearUpTo + 1e-6) {
-      for (const l of loops) holeJobs.push({ rings: [l], clear: false });
+      for (const l of loops) holeJobs.push({ rings: conventional([l]), clear: false });
       continue;
     }
     const rings: Poly[] = [];
-    for (let k = 0, polys = loops; polys.length && k < 10000; polys = ring(++k)) rings.unshift(...polys);
+    for (let k = 0, polys = loops; polys.length && k < 10000; polys = ring(++k)) rings.unshift(...conventional(polys));
     holeJobs.push({ rings, clear: true });
   }
   if (smallHoles) warnings.push(`${smallHoles} hole${smallHoles > 1 ? 's' : ''} narrower than the ${tHole.name}, left out.`);
@@ -790,7 +867,7 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMo
       for (let k = 0; k < 10000; k++) {
         const polys = offsetRegions([{ outer: ccw(piece.outer), holes: [] }], -k * outStep).filter((p) => p.length >= 3 && area(p) > 0);
         if (!polys.length) break;
-        rings.unshift(...polys);
+        rings.unshift(...conventional(polys));
       }
       if (rings.length) scrap.push(rings);
     }
@@ -812,9 +889,13 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMo
     }
   }
   if (net.strokes.length) {
+    const outers = parts.flatMap((rs) => rs.map((r) => r.outer));
     ops.push({
       kind: 'outline', tool: tOut, run: (w) => {
-        for (const k of net.strokes) w.cutPath(k.pts, k.closed, cutDepth, 'outline', tabTop, useTabs);
+        for (const k of net.strokes) {
+          const { pts, oneWay } = outlineWay(k.pts, outers, tOut.diameter);
+          w.cutPath(pts, k.closed, cutDepth, 'outline', tabTop, useTabs, undefined, k.closed || oneWay);
+        }
       },
     });
   }
@@ -835,10 +916,14 @@ export function planSheet(sheet: CamSheet, cfg: CamSettings, through?: ThroughMo
   if (cfg.machine === 'gordix' && cfg.origin === 'center') {
     const table = currentTable(cfg);
     const r = gordixFit(table);
-    const cx = sheet.w / 2, cy = sheet.h / 2;
+    const point = activePoint(cfg);
+    // The table's centre, in sheet coordinates.
+    const cx = point ? -point.x : sheet.w / 2, cy = point ? -point.y : sheet.h / 2;
     // The firmware checks every point the file reaches, travel included.
     const out = files.some((f) => f.moves.some((m) => Math.abs(m.x - cx) > r.x + 1e-6 || Math.abs(m.y - cy) > r.y + 1e-6));
-    if (out) warnings.push(`Cuts run outside the ${r.x * 2} × ${r.y * 2} mm the GORDIX reaches on table ${table.id}. Use the work area as the sheet and re-pack.`);
+    const most = largestSheet(cfg);
+    if (out && point) warnings.push(`Cuts run past what the GORDIX reaches from zero point ${point.id} on table ${table.id}. The sheet can be ${most.w} × ${most.h} mm there. Pick another zero point, or a smaller sheet and re-pack.`);
+    else if (out) warnings.push(`Cuts run outside the ${r.x * 2} × ${r.y * 2} mm the GORDIX reaches on table ${table.id}. Use the work area as the sheet and re-pack.`);
   }
 
   // A side with pockets only goes no deeper than they do.

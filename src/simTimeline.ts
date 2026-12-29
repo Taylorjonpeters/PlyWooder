@@ -31,7 +31,7 @@ export function riskMarks(zones: Range[]): string {
 type Row = { file: TimelineFile; el: HTMLElement; bar: HTMLElement; ops: Map<string, HTMLElement>; code: HTMLElement; status: string; width: string };
 
 /**
- * The Visualize step's sidebar: every G-code file of the sheet in the order it runs. It follows the
+ * The Simulate step's sidebar: every G-code file of the sheet in the order it runs. It follows the
  * animation, showing how far each file has got and the lines being run, and a click plays from
  * there. `update` runs on every frame, so it only touches what changed.
  */

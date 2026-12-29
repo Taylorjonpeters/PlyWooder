@@ -135,7 +135,7 @@ export class BitLibraryModal {
         </div>
       </div>
       <footer class="modalFoot">
-        <button type="button" class="ghost" data-savejob data-tip="Add the bits in this job to the library, or update them if they're already there">Save job's bits to library</button>
+        <button type="button" class="ghost" data-savejob data-tip="Add or update this job's bits">Save job's bits to library</button>
         <span>
           <button type="button" class="ghost" data-import>Import…</button>
           <button type="button" class="ghost" data-export>Export…</button>
